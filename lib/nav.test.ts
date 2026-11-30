@@ -23,8 +23,8 @@ describe("estrutura do menu", () => {
     expect(NAV_GROUPS.find((g) => g.id === "tiktok")!.items.map((i) => i.label)).toEqual(["Visão Geral", "Sofia IA / Maria", "Financeiro"]);
   });
   it("itens globais: Central de Importação, Configurações e Painel Dev só para admin", () => {
-    expect(visibleGlobalItems(full).map((i) => i.label)).toEqual(["Central de Importação", "Configurações", "Painel Dev"]);
-    expect(visibleGlobalItems(pessoal).map((i) => i.label)).toEqual(["Central de Importação", "Configurações"]);
+    expect(visibleGlobalItems(full).map((i) => i.label)).toEqual(["Anotações", "Central de Importação", "Configurações", "Painel Dev"]);
+    expect(visibleGlobalItems(pessoal).map((i) => i.label)).toEqual(["Anotações", "Central de Importação", "Configurações"]);
   });
 });
 

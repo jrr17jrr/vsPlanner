@@ -134,6 +134,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+export const NAV_NOTES: NavItem = { label: "Anotações", href: "/anotacoes", icon: FileText };
 export const NAV_IMPORT: NavItem = { label: "Central de Importação", href: "/importar", icon: Upload };
 export const NAV_SETTINGS: NavItem = { label: "Configurações", href: "/configuracoes", icon: Settings };
 export const NAV_DEV_PANEL: NavItem = { label: "Painel Dev", href: "/dev", icon: ShieldAlert };
@@ -181,7 +182,7 @@ export function visibleNavGroups(access: NavAccess, groups: NavGroup[] = NAV_GRO
 }
 
 export function visibleGlobalItems(access: NavAccess): NavItem[] {
-  return access.isSuperAdmin ? [NAV_IMPORT, NAV_SETTINGS, NAV_DEV_PANEL] : [NAV_IMPORT, NAV_SETTINGS];
+  return access.isSuperAdmin ? [NAV_NOTES, NAV_IMPORT, NAV_SETTINGS, NAV_DEV_PANEL] : [NAV_NOTES, NAV_IMPORT, NAV_SETTINGS];
 }
 
 export function isNavActive(pathname: string, item: Pick<NavItem, "href" | "exact">): boolean {
