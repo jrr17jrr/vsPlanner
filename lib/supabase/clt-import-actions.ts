@@ -19,6 +19,7 @@ import { collectInfoTargets, countInfoChanges, INFO_TABLE, planInfoChanges, with
 import { INFO_MIGRATION, isPostLinkColumn, POST_LINKS_MIGRATION } from "@/lib/clt/registered-info";
 import { buildSnapshot } from "@/lib/import/snapshot";
 import { assertCompanyInModule } from "@/lib/supabase/clt-scope";
+import { captureTracked, logTrackedChanges } from "@/lib/supabase/clt-change-log";
 
 /**
  * Importador Inteligente (públicos + campanhas + conjuntos + anúncios +
@@ -30,7 +31,9 @@ import { assertCompanyInModule } from "@/lib/supabase/clt-scope";
 type Period = { start: string; end: string } | null;
 /** `module`: quando informado (Central de Importação), a empresa precisa ser desse módulo — CLT e MKT nunca se misturam. */
 /** `targets`: registro escolhido por anúncio (creative_id → id do registro) quando há períodos sobrepostos. */
-type Input = { companyId: string; content: string; period?: Period; module?: "clt" | "mkt"; targets?: Record<string, string> };
+/** `valueMode`: "acumulado" = os valores são o TOTAL desde o início (grava só a diferença); padrão = resultados do período. */
+type Input = { companyId: string; content: string; period?: Period; module?: "clt" | "mkt"; targets?: Record<string, string>; valueMode?: "periodo" | "acumulado" };
+const isCumulative = (input: Input) => input.valueMode === "acumulado";
 
 const UUIDISH = /^[0-9a-zA-Z-]{1,64}$/;
 function validTargets(t: unknown): Record<string, string> {
@@ -78,7 +81,7 @@ async function loadSnapshot(db: SupabaseClient, company: { id: string; name: str
     db.from("clt_ad_sets").select(cols("id,campaign_id,name,meta_adset_id", "id,campaign_id,name")).in("campaign_id", campaignIds.length ? campaignIds : none),
     db.from("clt_campaign_result_entries").select("campaign_id").in("campaign_id", campaignIds.length ? campaignIds : none),
     db.from("clt_ad_level_results").select("campaign_id").in("campaign_id", campaignIds.length ? campaignIds : none),
-    schemaReady ? db.from("clt_ad_period_metrics").select("creative_id,period_start,period_end").eq("company_id", company.id) : Promise.resolve({ data: [], error: null }),
+    schemaReady ? db.from("clt_ad_period_metrics").select("creative_id,period_start,period_end,source").eq("company_id", company.id) : Promise.resolve({ data: [], error: null }),
   ]);
   for (const r of [audiences, adSets, legacy, legacyAd, periodMetrics]) if (r.error) {
     if (schemaReady && isMissingSchema(r.error.code)) return loadSnapshot(db, company, false);
@@ -138,17 +141,18 @@ async function prepareMetricsUpdate(db: SupabaseClient, userId: string, preview:
   for (const c of preview.campaigns) for (const s of c.adSets) for (const ad of s.ads) {
     if (!ad.existingId || !ad.hasMetrics) continue;
     const values = adValues(ad);
-    const r = await prepareAdResultUpdate(db, userId, ad.existingId, values, null);
+    // Totais acumulados COM período: a diferença é atribuída a esse período (nunca a outro mês).
+    const r = await prepareAdResultUpdate(db, userId, ad.existingId, values, preview.period ?? null);
     const base = { creativeId: ad.existingId, campaign: c.name, adSet: s.name, adSetAutoIdentified: !!s.autoIdentified, ad: ad.name };
     const sameOf = (updated: Record<string, unknown>) => (Object.keys(values) as AdMetricKey[]).filter((k) => !(k in updated)).map((k) => ({ key: k, label: LABEL[k] ?? k, value: values[k]! }));
     if ("error" in r) {
-      if (r.error === "Nenhum valor mudou.") { changes.push({ ...base, periodStart: null, periodEnd: null, changes: [], same: sameOf({}), unchanged: true }); continue; }
+      if (r.error === "Nenhum valor mudou.") { changes.push({ ...base, action: null, periodStart: null, periodEnd: null, changes: [], same: sameOf({}), unchanged: true }); continue; }
       preview.issues.push({ id: `metrics-plan:${ad.existingId}`, level: "error", path: `${c.name} › ${ad.name}`, message: r.error });
       continue;
     }
     prepared.push(r);
     changes.push({
-      ...base, periodStart: r.plan.periodStart, periodEnd: r.plan.periodEnd, unchanged: false, same: sameOf(r.plan.updated),
+      ...base, action: r.plan.mode === "ajuste" ? "atualizar" : "adicionar", periodStart: r.plan.periodStart, periodEnd: r.plan.periodEnd, unchanged: false, same: sameOf(r.plan.updated),
       changes: (Object.keys(r.plan.updated) as AdMetricKey[]).map((k) => ({ key: k, label: LABEL[k] ?? k, before: r.plan.previous[k] ?? null, after: r.plan.updated[k]! })),
     });
   }
@@ -191,7 +195,8 @@ async function preparePeriodUpdate(db: SupabaseClient, userId: string, preview: 
     }
     const row = target.kind === "update_row" ? rows.find((r) => r.id === target.rowId)! : null;
     const { changes, same, update } = planRowChanges(row, informed);
-    out.push({ ...base, kind: target.kind, message: null, target: { id: target.kind === "update_row" ? target.rowId : null, start: target.start, end: target.end, chosen: target.kind === "update_row" && target.chosen }, options: target.options, changes, same, unchanged: !changes.length });
+    const action = !changes.length ? null : target.kind === "insert_row" ? "adicionar" as const : changes.every((x) => x.before === null) ? "atualizar" as const : "substituir" as const;
+    out.push({ ...base, action, kind: target.kind, message: null, target: { id: target.kind === "update_row" ? target.rowId : null, start: target.start, end: target.end, chosen: target.kind === "update_row" && target.chosen }, options: target.options, changes, same, unchanged: !changes.length });
     if (!changes.length) continue;
     if (target.kind === "update_row") ops.push({ kind: "update", rowId: target.rowId, values: update, label: a.name });
     else ops.push({ kind: "insert", label: a.name, row: { user_id: userId, company_id: preview.companyId, campaign_id: c.existingId, ad_set_id: s.existingId, creative_id: id, period_start: target.start, period_end: target.end, source: preview.sourceFormat, ...update } });
@@ -237,7 +242,7 @@ async function prepareInfo(db: SupabaseClient, userId: string, preview: ImportPr
  */
 async function saveInfo(db: SupabaseClient, userId: string, input: Input, bundle: ImportBundle, company: { id: string; name: string }, period: Period): Promise<{ saved: number; warning: string }> {
   const { snapshot } = await loadSnapshot(db, company);
-  const fresh = validateImport(bundle, snapshot, { today: todayKeySaoPaulo(), period: validPeriod(input.period) ?? period });
+  const fresh = validateImport(bundle, snapshot, { today: todayKeySaoPaulo(), cumulative: isCumulative(input), period: validPeriod(input.period) ?? period });
   const targets = collectInfoTargets(fresh).filter((t) => t.id);
   if (!targets.length) return { saved: 0, warning: "" };
   const { ops } = planInfoChanges(targets, await loadInfoRows(db, userId, targets));
@@ -266,9 +271,10 @@ async function buildPreview(input: Input) {
   const parsed = parseImportInput(input.content);
   if (!parsed.ok) return { error: parsed.error } as const;
   if (input.module !== undefined && input.module !== "clt" && input.module !== "mkt") return { error: "Módulo inválido." } as const;
+  if (input.valueMode !== undefined && input.valueMode !== "periodo" && input.valueMode !== "acumulado") return { error: "Tipo dos valores inválido." } as const;
   const { db, user, company } = await context(input.companyId, input.module);
   const { snapshot, schemaReady } = await loadSnapshot(db, company);
-  const preview = validateImport(parsed.bundle, snapshot, { today: todayKeySaoPaulo(), period: validPeriod(input.period) });
+  const preview = validateImport(parsed.bundle, snapshot, { today: todayKeySaoPaulo(), cumulative: isCumulative(input), period: validPeriod(input.period) });
   const prepared = preview.mode === "metrics_update" && preview.canImport && schemaReady ? await prepareMetricsUpdate(db, user.id, preview) : [];
   const periodOps = preview.mode === "period_update" && preview.canImport && schemaReady ? await preparePeriodUpdate(db, user.id, preview, validTargets(input.targets)) : [];
   // A prévia das informações nunca derruba a validação (sem ela, só não há "atual → novo").
@@ -284,7 +290,7 @@ async function buildPreview(input: Input) {
 async function saveExtraMetrics(db: SupabaseClient, input: Input, bundle: ImportBundle, company: { id: string; name: string }, period: { start: string; end: string }): Promise<string> {
   if (!bundle.campaigns.some((c) => c.adSets.some((s) => s.ads.some((a) => hasExtraMetrics(a.extraMetrics))))) return "";
   const { snapshot } = await loadSnapshot(db, company);
-  const fresh = validateImport(bundle, snapshot, { today: todayKeySaoPaulo(), period: validPeriod(input.period) ?? period });
+  const fresh = validateImport(bundle, snapshot, { today: todayKeySaoPaulo(), cumulative: isCumulative(input), period: validPeriod(input.period) ?? period });
   for (const ad of fresh.campaigns.flatMap((c) => c.adSets.flatMap((s) => s.ads))) {
     if (!ad.existingId || !hasExtraMetrics(ad.extraMetrics)) continue;
     const values = Object.fromEntries(Object.entries(ad.extraMetrics!).filter(([, v]) => v !== null && v !== undefined));
@@ -315,6 +321,12 @@ export async function confirmSmartImportAction(input: Input & { confirmed: strin
     const pending = preview.confirmationIds.filter(id => !confirmed.has(id));
     if (pending.length) return { error: `Confirme os ${pending.length} alerta(s) marcados antes de importar.` };
 
+    // Histórico de alterações: o que a importação mudar em campanhas/conjuntos/anúncios EXISTENTES fica registrado.
+    const existing = <T extends { existingId: string | null }>(list: T[]) => list.map((x) => x.existingId).filter((x): x is string => !!x);
+    const trackIds = { campaigns: existing(preview.campaigns), sets: existing(preview.campaigns.flatMap((c) => c.adSets)), ads: existing(preview.campaigns.flatMap((c) => c.adSets.flatMap((s) => s.ads))) };
+    const trackedBefore = await captureTracked(db, r.user.id, trackIds);
+    const logImportChanges = async () => { await logTrackedChanges(db, r.user.id, trackedBefore, await captureTracked(db, r.user.id, trackIds), "importacao"); };
+
     // Atualização parcial: nada de campanha/conjunto/anúncio é criado ou editado —
     // só a diferença das métricas informadas, como no "Atualizar resultados".
     if (preview.mode === "metrics_update") {
@@ -327,6 +339,7 @@ export async function confirmSmartImportAction(input: Input & { confirmed: strin
         done++;
       }
       const info = await saveInfo(db, r.user.id, input, r.bundle, r.company, null);
+      await logImportChanges();
       refreshImportViews();
       const unchanged = (preview.metricChanges ?? []).filter(m => m.unchanged).length;
       return { success: `Atualização concluída: ${done} anúncio(s) com métricas atualizadas${unchanged ? `, ${unchanged} sem mudanças` : ""}${info.saved ? `; informações cadastradas atualizadas em ${info.saved} registro(s)` : ""}. Nenhuma campanha, conjunto ou anúncio foi criado; orçamento, datas, status e as métricas não informadas ficaram como estavam.${info.warning}`, summary: { ads_updated: done, info_saved: info.saved } };
@@ -349,6 +362,7 @@ export async function confirmSmartImportAction(input: Input & { confirmed: strin
       // Registro da execução (auditoria; não interfere nos resultados).
       await db.from("clt_import_runs").insert({ user_id: r.user.id, company_id: preview.companyId, source_format: preview.sourceFormat, period_start: preview.period!.start, period_end: preview.period!.end, summary: { mode: "period_update", targets: (preview.periodTargets ?? []).map((t) => ({ ad: t.ad, record: t.target, changes: t.changes })) } });
       const info = await saveInfo(db, r.user.id, input, r.bundle, r.company, preview.period);
+      await logImportChanges();
       refreshImportViews();
       const updated = r.periodOps.filter((o) => o.kind === "update").length, created = done - updated;
       return { success: `Atualização concluída: ${updated} registro(s) de resultados atualizado(s)${created ? ` e ${created} criado(s) (sem sobreposição)` : ""}${info.saved ? `; informações cadastradas atualizadas em ${info.saved} registro(s)` : ""}. Só as métricas e informações informadas mudaram; status, datas, orçamento e as demais métricas ficaram como estavam.${info.warning}`, summary: { records_updated: updated, records_created: created, info_saved: info.saved } };
@@ -375,6 +389,7 @@ export async function confirmSmartImportAction(input: Input & { confirmed: strin
       }
     }
     const info = await saveInfo(db, r.user.id, input, r.bundle, r.company, preview.period);
+    await logImportChanges();
     refreshImportViews();
     const s = (data ?? {}) as Record<string, number | string>;
     return {

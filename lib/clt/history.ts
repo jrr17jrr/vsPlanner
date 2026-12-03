@@ -97,6 +97,13 @@ export type HistoryFact = {
   type: FactType;
   typeOrigin: TypeOrigin;
   crossMonth: boolean;
+  /**
+   * Diferença acumulada ("Atualizar resultados"/totais acumulados) cujo
+   * período atravessa meses: sem dado diário, não pertence a nenhum mês —
+   * conta no total acumulado e em intervalos que a contenham inteira, nunca
+   * num mês específico.
+   */
+  unattributed?: boolean;
   m: Metrics;
 };
 
@@ -173,7 +180,8 @@ export function buildHistoryFacts(input: HistoryInput): { facts: HistoryFact[]; 
     const t = setType(m.ad_set_id);
     const update = isManualUpdate(m);
     const crossMonth = !update && m.period_start.slice(0, 7) !== m.period_end.slice(0, 7);
-    facts.push({ campaign_id: m.campaign_id, company_id: companyOf(m.campaign_id), ad_set_id: m.ad_set_id, creative_id: m.creative_id, date: m.period_end, month: m.period_end.slice(0, 7), period_start: m.period_start, period_end: m.period_end, source: update ? "atualizacao" : "importado", type: t.type, typeOrigin: t.origin, crossMonth, m: importedMetrics(m) });
+    const unattributed = update && m.period_start.slice(0, 7) !== m.period_end.slice(0, 7);
+    facts.push({ campaign_id: m.campaign_id, company_id: companyOf(m.campaign_id), ad_set_id: m.ad_set_id, creative_id: m.creative_id, date: m.period_end, month: m.period_end.slice(0, 7), period_start: m.period_start, period_end: m.period_end, source: update ? "atualizacao" : "importado", type: t.type, typeOrigin: t.origin, crossMonth, ...(unattributed ? { unattributed } : {}), m: importedMetrics(m) });
   }
   // Períodos sobrepostos (diferentes) do mesmo anúncio — os dois continuam gravados; avisamos.
   const byCreative = new Map<string, typeof imported>();
@@ -307,7 +315,7 @@ export function summarize(facts: HistoryFact[]): HistorySummary {
 // --------------------------------------------------------------- períodos
 
 export function monthsWithData(facts: HistoryFact[]): string[] {
-  return [...new Set(facts.map(f => f.month))].sort().reverse();
+  return [...new Set(facts.filter(f => !f.unattributed).map(f => f.month))].sort().reverse();
 }
 
 export function shiftMonth(month: string, delta: number): string {
@@ -325,7 +333,11 @@ export type PeriodFilter = { kind: "month"; month: string } | { kind: "range"; f
  */
 export function filterFacts(facts: HistoryFact[], period: PeriodFilter): { facts: HistoryFact[]; partial: HistoryFact[] } {
   if (period.kind === "all") return { facts, partial: [] };
-  if (period.kind === "month") return { facts: facts.filter(f => f.month === period.month), partial: [] };
+  if (period.kind === "month") {
+    // Diferença acumulada que atravessa meses: não é atribuída ao mês (vai para `partial`).
+    const from = `${period.month}-01`, to = `${period.month}-31`;
+    return { facts: facts.filter(f => f.month === period.month && !f.unattributed), partial: facts.filter(f => f.unattributed && f.period_start <= to && f.period_end >= from) };
+  }
   const from = period.from || "0000-01-01", to = period.to || "9999-12-31";
   const inside: HistoryFact[] = [], partial: HistoryFact[] = [];
   for (const f of facts) {
@@ -350,7 +362,7 @@ export function monthLabel(month: string): string {
 /** Evolução de uma campanha mês a mês (meses com dados). */
 export function campaignEvolution(facts: HistoryFact[], campaignId: string): { month: string; summary: HistorySummary }[] {
   const own = facts.filter(f => f.campaign_id === campaignId);
-  return monthsWithData(own).reverse().map(month => ({ month, summary: summarize(own.filter(f => f.month === month)) }));
+  return monthsWithData(own).reverse().map(month => ({ month, summary: summarize(own.filter(f => f.month === month && !f.unattributed)) }));
 }
 
 // -------------------------------------------------------------- comparação
@@ -402,9 +414,9 @@ export function compareInsight(summaries: HistorySummary[], objective: ResultTyp
 
 /** Pontos elegíveis para custo por mensagem (usados pelos painéis/relatórios existentes). */
 /** `period_start`/`period_end`: intervalo real do dado (importado por período ou dia do lançamento) — usado pelos relatórios com período personalizado. */
-export type MessagingPoint = { campaign_id: string; company_id: string; date: string; month: string; spend: number; messages: number; period_start?: string; period_end?: string };
+export type MessagingPoint = { campaign_id: string; company_id: string; date: string; month: string; spend: number; messages: number; period_start?: string; period_end?: string; cumulative?: boolean };
 export function messagingPoints(facts: HistoryFact[]): MessagingPoint[] {
-  return facts.filter(f => f.type === "mensagens").map(f => ({ campaign_id: f.campaign_id, company_id: f.company_id, date: f.date, month: f.month, spend: f.m.spend ?? 0, messages: f.m.messages ?? 0, period_start: f.period_start, period_end: f.period_end }));
+  return facts.filter(f => f.type === "mensagens").map(f => ({ campaign_id: f.campaign_id, company_id: f.company_id, date: f.date, month: f.month, spend: f.m.spend ?? 0, messages: f.m.messages ?? 0, period_start: f.period_start, period_end: f.period_end, ...(f.source === "atualizacao" ? { cumulative: true } : {}) }));
 }
 export function messagingCost(points: MessagingPoint[]): { spend: number; messages: number; cost: number | null } {
   const spend = round2(points.reduce((a, p) => a + p.spend, 0));

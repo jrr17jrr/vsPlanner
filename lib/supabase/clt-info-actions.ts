@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { INFO_MIGRATION, isNewInfoColumn, isPostLinkColumn, normalizeInfoForm, POST_LINKS_MIGRATION } from "@/lib/clt/registered-info";
+import { captureTracked, logTrackedChanges } from "@/lib/supabase/clt-change-log";
 
 /**
  * "Editar informações" do conjunto e do anúncio: atualiza SÓ as colunas de
@@ -47,6 +48,8 @@ export async function updateCltRegisteredInfoAction(input: { level: "adSet" | "a
   }
 
   const run = (values: Record<string, unknown>) => db.from(table).update(values).eq("id", input.id).eq("user_id", userId).select("id");
+  const scope = input.level === "adSet" ? { sets: [input.id] } : { ads: [input.id] };
+  const before = await captureTracked(db, userId, scope);
   let { data, error } = await run(update);
   // Migration 20261117110000 pendente (links das publicações): tenta sem essas colunas, sem perder o resto.
   if (error && MISSING.has(String(error.code)) && Object.keys(update).some(isPostLinkColumn)) {
@@ -62,6 +65,8 @@ export async function updateCltRegisteredInfoAction(input: { level: "adSet" | "a
   }
   if (error) return { error: error.code === "23505" ? "Este ID da Meta já está cadastrado em outro registro." : error.message };
   if (!data?.length) return { error: "Não foi possível confirmar a gravação. Recarregue a página." };
+  // Histórico de alterações (público, localização, faixa etária, criativo, texto…): automático.
+  await logTrackedChanges(db, userId, before, await captureTracked(db, userId, scope), "planner");
   refresh();
   return { success: "Informações salvas. Métricas e histórico não foram alterados." };
 }

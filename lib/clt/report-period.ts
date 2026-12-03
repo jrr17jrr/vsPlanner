@@ -95,18 +95,28 @@ export function periodMonths(p: ReportPeriod): string[] {
 
 export type Span = { start: string; end: string };
 
-/** O dado entra no período? (ver regra no topo). `partial` = cruza a borda de um intervalo de dias. */
-export function spanInPeriod(span: Span, p: ReportPeriod): "in" | "out" | "partial" {
+/**
+ * O dado entra no período? (ver regra no topo). `partial` = cruza a borda.
+ * `strict`: diferença ACUMULADA ("Atualizar resultados"/totais acumulados) —
+ * não se sabe em que dia ela aconteceu, então só entra num mês/intervalo se o
+ * período dela estiver TODO dentro; se cruzar a borda, fica de fora e conta
+ * em `partial` (nunca é atribuída a um mês sem informação suficiente).
+ */
+export function spanInPeriod(span: Span, p: ReportPeriod, opts?: { strict?: boolean }): "in" | "out" | "partial" {
   const { from, to } = periodBounds(p);
   if (p.kind === "all") return "in";
-  if (p.kind !== "days") return span.end >= from && span.end <= to ? "in" : "out";
+  if (p.kind !== "days" && !opts?.strict) return span.end >= from && span.end <= to ? "in" : "out";
   if (span.start >= from && span.end <= to) return "in";
   return span.start <= to && span.end >= from ? "partial" : "out";
 }
 
 // ------------------------------------------------------------------ dados
 
-export type ReportResult = { campaign_id: string; entry_date: string; spent_amount: number; generated_revenue: number; views: number; impressions: number; thruplays: number; messages: number; sales: number; period_start?: string | null; reach?: number | null; link_clicks?: number | null; leads?: number | null; engagements?: number | null; ratio?: RatioBase } & Partial<Record<ExtraMetricKey, number | null>>;
+/** Diferença acumulada (id `update:` dos períodos consolidados, ou `source = manual_update`) — ver `spanInPeriod`. */
+export const isCumulativeDiff = (r: { id?: string | null; source?: string | null; cumulative?: boolean }) =>
+  r.cumulative === true || r.source === "manual_update" || String(r.id ?? "").startsWith("update:");
+
+export type ReportResult = { id?: string | null; source?: string | null; campaign_id: string; entry_date: string; spent_amount: number; generated_revenue: number; views: number; impressions: number; thruplays: number; messages: number; sales: number; period_start?: string | null; reach?: number | null; link_clicks?: number | null; leads?: number | null; engagements?: number | null; ratio?: RatioBase } & Partial<Record<ExtraMetricKey, number | null>>;
 export type ReportMovement = { company_id: string; movement_date: string; kind: string; amount: number };
 export type ReportCampaign = { id: string; company_id: string; starts_on: string; planned_amount: number | null | undefined };
 
@@ -152,7 +162,7 @@ export function periodMetrics(input: {
   const out = { ...EMPTY_METRICS };
   for (const r of input.results) {
     if (!input.campaignIds.has(r.campaign_id)) continue;
-    const where = spanInPeriod(resultSpan(r), period);
+    const where = spanInPeriod(resultSpan(r), period, { strict: isCumulativeDiff(r) });
     if (where === "partial") { out.partial++; continue; }
     if (where === "out") continue;
     out.gasto += Number(r.spent_amount || 0); out.faturamento += Number(r.generated_revenue || 0);
@@ -162,7 +172,7 @@ export function periodMetrics(input: {
     for (const k of EXTRA_METRIC_KEYS) out[EXTRA_TO_METRIC[k]] += Number(r[k] || 0);
     Object.assign(out, addRatio(out, rowRatioBase(r)));
   }
-  const elig = messagingCost(input.messaging.filter((p) => input.campaignIds.has(p.campaign_id) && spanInPeriod(pointSpan(p), period) === "in"));
+  const elig = messagingCost(input.messaging.filter((p) => input.campaignIds.has(p.campaign_id) && spanInPeriod(pointSpan(p), period, { strict: !!p.cumulative }) === "in"));
   out.msgSpend = elig.spend; out.msgMessages = elig.messages;
   for (const m of input.movements ?? []) {
     if (m.movement_date < from || m.movement_date > to) continue;

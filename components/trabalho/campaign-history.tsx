@@ -57,8 +57,9 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
   return <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-xl font-semibold">{value}</p>{hint && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}</CardContent></Card>;
 }
 
-function Notes({ summary, partial = 0 }: { summary: HistorySummary; partial?: number }) {
+function Notes({ summary, partial = 0, unattributed = 0 }: { summary: HistorySummary; partial?: number; unattributed?: number }) {
   const notes: string[] = [];
+  if (unattributed > 0) notes.push(`${unattributed} atualização(ões) de totais acumulados cobrem este mês e outro(s) — sem saber em que dia aconteceram, não foram atribuídas a este mês (contam no acumulado). Use "Editar período" no histórico do anúncio para indicar o período certo.`);
   if (summary.unclassifiedSpend > 0) notes.push(`${brl(summary.unclassifiedSpend)} sem classificação de objetivo — não entram no custo por mensagem. Classifique os conjuntos na aba "Classificação".`);
   if (summary.mixedSpend > 0) notes.push(`${brl(summary.mixedSpend)} lançados no total da campanha, que tem conjuntos com objetivos diferentes — não dá para separar e não entram no custo por mensagem.`);
   if (summary.otherMessages > 0) notes.push(`${int(summary.otherMessages)} conversa(s) vieram de conjuntos que não são de mensagens e não entram no custo por mensagem.`);
@@ -96,12 +97,13 @@ function Monthly({ facts, companies, campaignsById, companyName, basePath }: { f
   const available = monthsWithData(scoped);
   const [month, setMonth] = useState(() => today().slice(0, 7));
   const [focus, setFocus] = useState<string | null>(null);
-  const monthFacts = scoped.filter(f => f.month === month);
+  const monthFacts = scoped.filter(f => f.month === month && !f.unattributed);
+  const unattributedCount = scoped.filter(f => f.unattributed && f.period_start <= `${month}-31` && f.period_end >= `${month}-01`).length;
   const total = summarize(monthFacts);
   const campaignIds = [...new Set(monthFacts.map(f => f.campaign_id))];
   const rows = campaignIds.map(id => ({ id, c: campaignsById.get(id)!, s: summarize(monthFacts.filter(f => f.campaign_id === id)) })).sort((a, b) => (b.s.totals.spend ?? 0) - (a.s.totals.spend ?? 0));
   const evolution = focus ? campaignEvolution(scoped, focus) : [];
-  const companyEvolution = useMemo(() => monthsWithData(scoped).slice(0, 12).reverse().map(m => { const s = summarize(scoped.filter(f => f.month === m)); return { mes: monthLabel(m).replace(/ de /, "/").slice(0, 8), investimento: s.totals.spend ?? 0, custo: s.costPerMessage === null ? null : Math.round(s.costPerMessage * 100) / 100 }; }), [scoped]);
+  const companyEvolution = useMemo(() => monthsWithData(scoped).slice(0, 12).reverse().map(m => { const s = summarize(scoped.filter(f => f.month === m && !f.unattributed)); return { mes: monthLabel(m).replace(/ de /, "/").slice(0, 8), investimento: s.totals.spend ?? 0, custo: s.costPerMessage === null ? null : Math.round(s.costPerMessage * 100) / 100 }; }), [scoped]);
 
   return <div className="space-y-4">
     <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
@@ -120,7 +122,7 @@ function Monthly({ facts, companies, campaignsById, companyName, basePath }: { f
       <Stat label="Custo por mensagem" value={money(total.costPerMessage)} hint={total.messagingSpend > 0 ? `Elegível: ${brl(total.messagingSpend)} de ${brl(total.totals.spend ?? 0)}` : undefined} />
       <Stat label="Vendas · Faturamento" value={`${count(total.totals.sales)} · ${money(total.totals.revenue)}`} hint={total.costPerSale !== null ? `Custo por venda: ${brl(total.costPerSale)}` : undefined} />
     </div>
-    <Notes summary={total} />
+    <Notes summary={total} unattributed={unattributedCount} />
 
     <div className="overflow-x-auto">
       <table className="w-full min-w-[960px] text-left text-sm">

@@ -165,5 +165,5 @@ export type ExistingSnapshot = {
   /** Campanhas com resultados lançados nas tabelas antigas (diárias/agregadas). */
   legacyResultCampaignIds: string[];
   /** Métricas por período já gravadas (para não duplicar nem sobrepor períodos). */
-  periodMetrics: Array<{ creative_id: string; period_start: string; period_end: string }>;
+  periodMetrics: Array<{ creative_id: string; period_start: string; period_end: string; source?: string | null }>;
 };

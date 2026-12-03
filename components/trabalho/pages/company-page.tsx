@@ -10,7 +10,9 @@ import { getCltDashboardData } from "@/lib/supabase/repositories/clt.repository"
 import { CompanyDetailTasks } from "@/components/trabalho/company-detail-tasks";
 import { CompanyDetailBalance } from "@/components/trabalho/company-detail-balance";
 import { CompanyResultsSummary } from "@/components/trabalho/company-results-summary";
-import { TrafficManager } from "@/components/trabalho/traffic-manager";
+import { TrafficManager, type CampaignVersionRow } from "@/components/trabalho/traffic-manager";
+import type { CampaignChange } from "@/lib/clt/campaign-changes";
+import { rowsOfMonth } from "@/lib/clt/campaign-timeline";
 import { AudienceManager, type AudienceUsage } from "@/components/trabalho/audience-manager";
 import type { AudienceRecord } from "@/lib/supabase/clt-audience-actions";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -52,7 +54,7 @@ export async function CltCompanyPage({id,aba,module}:{id:string;aba?:string|stri
  const campaigns=data.campaigns.filter(c=>c.company_id===id);
  const companyCampaignIds=campaigns.map(c=>c.id);
  const campaignFilter=companyCampaignIds.length?companyCampaignIds:["00000000-0000-0000-0000-000000000000"];
- const [budgetQuery,resultsQuery,setsQuery,comparisonQuery,audiencesQuery,levelResultsQuery,periodQuery,reconciliationQuery,movementsQuery,followersQuery,adUpdatesQuery,periodChangesQuery]=await Promise.all([
+ const [budgetQuery,resultsQuery,setsQuery,comparisonQuery,audiencesQuery,levelResultsQuery,periodQuery,reconciliationQuery,movementsQuery,followersQuery,adUpdatesQuery,periodChangesQuery,changesQuery,versionsQuery]=await Promise.all([
  supabase.from("clt_monthly_budgets").select("*").eq("company_id",id).eq("month_key",month+"-01").maybeSingle(),
  supabase.from("clt_campaign_result_entries").select("*").in("campaign_id",campaignFilter),
  supabase.from("clt_ad_sets").select("*").in("campaign_id",campaignFilter),
@@ -68,7 +70,12 @@ export async function CltCompanyPage({id,aba,module}:{id:string;aba?:string|stri
  db.from("clt_ad_result_updates").select("id,creative_id,period_start,period_end,mode,previous,updated,delta,updated_by_name,created_at").eq("company_id",id).order("created_at",{ascending:false}).limit(500),
  // Correções de período ("Editar período") — migration 20261105100000; sem ela, vazio.
  db.from("clt_ad_result_period_changes").select("id,update_id,old_start,old_end,new_start,new_end,changed_by_name,created_at").eq("company_id",id).order("created_at",{ascending:false}).limit(500),
+ // Histórico de alterações e versões das campanhas (migration 20261203100000; sem ela, a aba avisa e o resto segue normal).
+ db.from("clt_campaign_changes").select("id,campaign_id,ad_set_id,creative_id,target_level,target_name,category,field_label,old_value,new_value,notes,changed_on,version_id,origin,created_by_name,created_at").eq("company_id",id).order("changed_on",{ascending:false}).limit(2000),
+ db.from("clt_campaign_versions").select("id,campaign_id,version_number,label,starts_on,notes").eq("company_id",id),
  ]);
+ if(changesQuery.error&&!missingTable(changesQuery.error.code))console.error("Histórico de alterações",changesQuery.error);
+ const historyAvailable=!changesQuery.error&&!versionsQuery.error;
  if(periodQuery.error&&!missingTable(periodQuery.error.code))throw periodQuery.error;
  // Seguidores: tabela nova — erro (ex.: migration pendente) só desativa o card, nunca derruba a página.
  if(followersQuery.error&&!missingTable(followersQuery.error.code))console.error("Instagram followers query failed",followersQuery.error);
@@ -93,7 +100,8 @@ export async function CltCompanyPage({id,aba,module}:{id:string;aba?:string|stri
  const occurrences=data.occurrences;
  const pending=tasks.filter(t=>t.status==="pendente").length;
  const spent=campaigns.reduce((a,c)=>a+Number(c.spent_amount||0),0);
- const monthSpent=mergedResults.results.filter(r=>r.entry_date.startsWith(month)).reduce((a,r)=>a+Number(r.spent_amount||0),0);
+ // Gasto do mês: diferença acumulada que atravessa meses não é atribuída ao mês (mesma regra dos relatórios).
+ const monthSpent=rowsOfMonth(mergedResults.results.map(r=>({...r,period_start:importedPeriodStart(r)})),month).rows.reduce((a,r)=>a+Number(r.spent_amount||0),0);
  const activeCampaigns=campaigns.filter(c=>c.campaign_status==="ativa").length;
  const budget=(budgetQuery.data ?? undefined) as CltMonthlyBudget|undefined;
 
@@ -122,7 +130,7 @@ export async function CltCompanyPage({id,aba,module}:{id:string;aba?:string|stri
  </div>
  <CompanyTabs initialTab={initialTab} panels={{
   "visao-geral":overview,
-  campanhas:<TrafficManager companyId={id} companyName={company.name} audiences={audiences} month={month} budget={budget} campaigns={campaigns} results={mergedResults.legacyKept} sets={sets} creatives={(creativesQuery.data||[]) as CltAdCreative[]} levelResults={levelRows} comparison={comparisonQuery.data||null} adUpdates={adUpdates} adUpdatesAvailable={adUpdatesAvailable} periodChanges={periodChanges} extrasAvailable={periodQuery.engagementVideo}/>,
+  campanhas:<TrafficManager companyId={id} companyName={company.name} audiences={audiences} month={month} budget={budget} campaigns={campaigns} results={mergedResults.legacyKept} sets={sets} creatives={(creativesQuery.data||[]) as CltAdCreative[]} levelResults={levelRows} comparison={comparisonQuery.data||null} adUpdates={adUpdates} adUpdatesAvailable={adUpdatesAvailable} periodChanges={periodChanges} extrasAvailable={periodQuery.engagementVideo} campaignChanges={(changesQuery.error?[]:changesQuery.data||[]) as CampaignChange[]} campaignVersionRows={(versionsQuery.error?[]:versionsQuery.data||[]) as CampaignVersionRow[]} historyAvailable={historyAvailable}/>,
   publicos:<AudienceManager companyId={id} companyName={company.name} audiences={audiences} usage={usage}/>,
   tarefas:<CompanyDetailTasks companyId={id} tasks={tasks} companies={data.companies} occurrences={occurrences}/>,
   financeiro:<CompanyFinance company={company} month={month} budget={budget} totalSpent={spent} monthSpent={monthSpent} movements={(movementsQuery.error?[]:movementsQuery.data||[]) as AccountMovement[]} movementsAvailable={!movementsQuery.error} basePath={base}/>,

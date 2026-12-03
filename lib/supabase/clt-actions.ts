@@ -4,6 +4,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { NewSubtaskInput } from "@/lib/supabase/subtask-rows";
 import { checkNewSubtasks, insertSubtasksOrRollback as insertNew } from "@/lib/supabase/subtask-create";
 import { INFO_MIGRATION, normalizeMetaId } from "@/lib/clt/registered-info";
+import { captureTracked, logTrackedChanges } from "@/lib/supabase/clt-change-log";
 type State={error?:string;success?:string};
 type Db=import("@supabase/supabase-js").SupabaseClient;
 /** Módulos (clt/mkt) das empresas informadas; null se a coluna ainda não existe (tudo é CLT). */
@@ -130,13 +131,17 @@ export async function saveCltTrafficCampaignAction(input:{id?:string;companyId:s
  if(input.bidStrategy!==undefined)values.bid_strategy=input.bidStrategy.trim().slice(0,500)||null;
  if(input.buyingType!==undefined)values.buying_type=input.buyingType.trim().slice(0,500)||null;
  const save=(v:Record<string,unknown>)=>(input.id?s.from("clt_campaigns").update(v as never).eq("id",input.id).eq("company_id",input.companyId).eq("user_id",user.id):s.from("clt_campaigns").insert({...v,user_id:user.id,spent_amount:0,messages:0,sales:0,views:0} as never)).select("id,daily_budget").single();
+ // Histórico de alterações: estado antes da edição (registrado automaticamente depois de salvar).
+ const before=input.id?await captureTracked(s as unknown as Db,user.id,{campaigns:[input.id]}):null;
  let {data:saved,error}=await save(values);
  if(error&&["42703","PGRST204"].includes(String(error.code))){
   // Migration 20261109100000 pendente: salva o restante se os campos novos estiverem vazios.
   if(values.bid_strategy||values.buying_type)return{error:"Nada foi salvo. "+INFO_MIGRATION};
   const legacy={...values};delete legacy.bid_strategy;delete legacy.buying_type;if(legacy.meta_campaign_id===null)delete legacy.meta_campaign_id;({data:saved,error}=await save(legacy));
  }
- if(error)return{error:error.code==="23505"?"Este ID da campanha na Meta já está em outra campanha.":error.message};if(!saved)return{error:"Não foi possível confirmar a atualização da campanha."};refresh();return{success:input.id?"Campanha atualizada.":"Campanha criada."};
+ if(error)return{error:error.code==="23505"?"Este ID da campanha na Meta já está em outra campanha.":error.message};if(!saved)return{error:"Não foi possível confirmar a atualização da campanha."};
+ if(before&&input.id)await logTrackedChanges(s as unknown as Db,user.id,before,await captureTracked(s as unknown as Db,user.id,{campaigns:[input.id]}),"planner");
+ refresh();return{success:input.id?"Campanha atualizada.":"Campanha criada."};
 }
 export async function deleteCltTrafficCampaignAction(id:string,companyId:string):Promise<State>{
  const {s,user}=await ctx();

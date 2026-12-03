@@ -152,6 +152,18 @@ export function InfoChangesPanel({ changes }: { changes?: InfoChange[] }) {
   );
 }
 
+const RESULT_ACTION: Record<string, { label: string; tone: string; hint: string }> = {
+  adicionar: { label: "Adicionar", tone: "bg-emerald-500/15 text-emerald-300", hint: "novo registro de resultados" },
+  atualizar: { label: "Atualizar", tone: "bg-sky-500/15 text-sky-300", hint: "completa/corrige um registro existente" },
+  substituir: { label: "Substituir", tone: "bg-amber-500/15 text-amber-300", hint: "troca os valores do registro do mesmo período" },
+};
+/** O que acontece com os resultados deste anúncio (adicionados, atualizados ou substituídos). */
+export function ResultActionBadge({ action }: { action?: string | null }) {
+  const a = action ? RESULT_ACTION[action] : null;
+  if (!a) return null;
+  return <span className={"rounded px-1.5 py-0.5 text-[11px] font-medium " + a.tone} title={a.hint}>Resultados: {a.label}</span>;
+}
+
 /** Prévia da atualização parcial: o que muda em cada anúncio, e só isso. */
 function MetricsUpdatePanel({ preview }: { preview: ImportPreview }) {
   const changes = preview.metricChanges ?? [];
@@ -159,7 +171,7 @@ function MetricsUpdatePanel({ preview }: { preview: ImportPreview }) {
     <section className="space-y-3 rounded-lg border border-sky-500/40 bg-sky-500/5 p-3" aria-label="Atualização de métricas">
       <div>
         <h3 className="text-sm font-semibold">Atualização de métricas de anúncios existentes</h3>
-        <p className="mt-0.5 text-xs text-muted-foreground">Os valores do texto são os novos <strong>totais</strong> do anúncio; é gravada só a diferença, como no “Atualizar resultados”, e fica no histórico do anúncio. Taxa de Gancho e Taxa de Retenção são percentuais informados: substituem o valor atual (não somam).</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">Os valores do texto são os novos <strong>totais acumulados</strong> do anúncio; é gravada só a diferença, como no “Atualizar resultados”, e fica no histórico do anúncio. Importar os mesmos totais de novo não muda nada; um total menor corrige a última atualização. Taxa de Gancho e Taxa de Retenção são percentuais informados: substituem o valor atual (não somam).</p>
       </div>
       <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">Empresa identificada</dt><dd className="font-medium">{preview.companyName}</dd>
@@ -170,7 +182,7 @@ function MetricsUpdatePanel({ preview }: { preview: ImportPreview }) {
           <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
             <dt className="text-muted-foreground">Campanha existente</dt><dd className="break-words font-medium">{m.campaign}</dd>
             <dt className="text-muted-foreground">Conjunto</dt><dd className="break-words">{m.adSet}{m.adSetAutoIdentified && <span className="ml-1.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">identificado automaticamente</span>}</dd>
-            <dt className="text-muted-foreground">Anúncio atualizado</dt><dd className="break-words font-medium">{m.ad}</dd>
+            <dt className="text-muted-foreground">Anúncio atualizado</dt><dd className="break-words font-medium">{m.ad} <ResultActionBadge action={m.action} /></dd>
           </dl>
           {m.unchanged ? (
             <p className="mt-2 text-xs text-muted-foreground">Nenhuma métrica mudou — este anúncio não será alterado.</p>
@@ -225,7 +237,7 @@ function CampaignCard({ c }: { c: PreviewCampaign }) {
               </p>
               {s.ads.map((ad, k) => (
                 <div key={k} className="mt-2 rounded border bg-background/60 p-2">
-                  <div className="flex flex-wrap items-center gap-2"><span className="break-words text-sm">Anúncio: {ad.name}</span><span className="text-[11px] text-muted-foreground">{ad.format}</span><ActionBadge action={ad.action} /></div>
+                  <div className="flex flex-wrap items-center gap-2"><span className="break-words text-sm">Anúncio: {ad.name}</span><span className="text-[11px] text-muted-foreground">{ad.format}</span><ActionBadge action={ad.action} /><ResultActionBadge action={ad.resultAction} /></div>
                   <MetricsLine ad={ad} />
                 </div>
               ))}
@@ -268,7 +280,7 @@ export function PeriodUpdatePanel({ preview, targets, onChoose, onUsePeriod, bus
           <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
             <dt className="text-muted-foreground">Campanha existente</dt><dd className="break-words font-medium">{t.campaign}</dd>
             <dt className="text-muted-foreground">Conjunto</dt><dd className="break-words">{t.adSet}{t.adSetAutoIdentified && <span className="ml-1.5 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300">identificado automaticamente</span>}</dd>
-            <dt className="text-muted-foreground">Anúncio</dt><dd className="break-words font-medium">{t.ad}</dd>
+            <dt className="text-muted-foreground">Anúncio</dt><dd className="break-words font-medium">{t.ad} <ResultActionBadge action={t.action} /></dd>
             <dt className="text-muted-foreground">Registro</dt>
             <dd>
               {t.kind === "update_row" && t.target && <>Atualiza o registro de <strong>{fmtDate(t.target.start)} a {fmtDate(t.target.end)}</strong>{t.target.chosen ? " (escolhido por você)" : " (mesmo período)"}</>}
@@ -338,6 +350,8 @@ export function SmartImporter({ companies = [], fixedCompany, title, legacy, onI
   const [confirmed, setConfirmed] = useState<Set<string>>(new Set());
   /** Registro escolhido por anúncio quando há períodos sobrepostos (creative_id → id do registro). */
   const [targets, setTargets] = useState<Record<string, string>>({});
+  /** Valores do texto: resultados DO PERÍODO (substituem o registro do período) ou TOTAIS ACUMULADOS (grava só a diferença). */
+  const [valueMode, setValueMode] = useState<"periodo" | "acumulado">("periodo");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, start] = useTransition();
@@ -368,7 +382,7 @@ export function SmartImporter({ companies = [], fixedCompany, title, legacy, onI
     const usePeriod = override?.period !== undefined ? override.period : period;
     const useTargets = override?.targets ?? targets;
     start(async () => {
-      const r = await previewSmartImportAction({ companyId, content, period: usePeriod, module, targets: useTargets });
+      const r = await previewSmartImportAction({ companyId, content, period: usePeriod, module, targets: useTargets, valueMode });
       if (r.error || !r.preview) { setPreview(null); setError(r.error ?? "Falha ao validar."); return; }
       setPreview(r.preview);
       setSchemaHint(r.schemaReady === false ? r.migrationHint ?? "Migration pendente." : "");
@@ -380,7 +394,7 @@ export function SmartImporter({ companies = [], fixedCompany, title, legacy, onI
   function confirmImport() {
     if (!preview) return;
     start(async () => {
-      const r = await confirmSmartImportAction({ companyId, content, period: preview.period, confirmed: [...confirmed], module, targets });
+      const r = await confirmSmartImportAction({ companyId, content, period: preview.period, confirmed: [...confirmed], module, targets, valueMode });
       if (r.error) { setError(r.error); toast.error(r.error); return; }
       setResult(r.success ?? "Importação concluída.");
       toast.success("Importação concluída.");
@@ -434,6 +448,13 @@ export function SmartImporter({ companies = [], fixedCompany, title, legacy, onI
             <div className="space-y-1.5"><Label htmlFor={uid + "pe"}>Período das métricas — fim</Label><Input id={uid + "pe"} type="date" className="h-11" value={periodEnd} onChange={e => { setPeriodEnd(e.target.value); invalidate(); }} /></div>
           </div>
           <p className="text-xs text-muted-foreground">Opcional para arquivos só de públicos. Os resultados ficam registrados por anúncio para esse período. Reimportar o mesmo período atualiza os mesmos registros, sem duplicar.</p>
+          <fieldset className="space-y-1.5">
+            <legend className="text-sm font-medium">Os valores de resultados são</legend>
+            <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Tipo dos valores">
+              <Button type="button" variant={valueMode === "periodo" ? "default" : "outline"} className="h-auto min-h-11 flex-col items-start whitespace-normal py-2 text-left" role="radio" aria-checked={valueMode === "periodo"} onClick={() => { setValueMode("periodo"); invalidate(); }}><span>Resultados do período</span><span className="text-[11px] font-normal opacity-80">Só o que aconteceu no período informado. Período já registrado = substitui os valores.</span></Button>
+              <Button type="button" variant={valueMode === "acumulado" ? "default" : "outline"} className="h-auto min-h-11 flex-col items-start whitespace-normal py-2 text-left" role="radio" aria-checked={valueMode === "acumulado"} onClick={() => { setValueMode("acumulado"); invalidate(); }}><span>Totais acumulados</span><span className="text-[11px] font-normal opacity-80">Total desde o início do anúncio. Grava só a diferença para o que já está registrado.</span></Button>
+            </div>
+          </fieldset>
 
           {error && <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{error}</p>}
           <Button type="button" className="h-11 w-full sm:w-auto" disabled={busy || !companyId || !content.trim()} onClick={() => validate()}>{busy && !preview ? "Validando…" : `${step(4)}. Validar dados`}</Button>

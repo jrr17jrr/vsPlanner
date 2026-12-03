@@ -29,7 +29,11 @@ export type PreviewAudience = {
 
 export type AudienceLink = { ref: string | null; name: string | null; type: string | null; existingId: string | null; inBundle: boolean; via: "external_key" | "name" | null };
 
-export type PreviewAd = ImportAd & { action: RowAction; existingId: string | null; hasMetrics: boolean };
+export type PreviewAd = ImportAd & {
+  action: RowAction; existingId: string | null; hasMetrics: boolean;
+  /** Importação com período: os resultados serão ADICIONADOS (novo registro) ou SUBSTITUIRÃO os do mesmo período. */
+  resultAction?: "adicionar" | "substituir";
+};
 export type PreviewAdSet = {
   info?: ImportInfo; details?: ImportDetails;
   metaId: string | null; name: string; action: RowAction; existingId: string | null;
@@ -93,9 +97,13 @@ export type PeriodTargetPreview = {
   /** Informadas no texto mas já com o mesmo valor (mostradas, não gravadas). */
   same?: Array<{ key: string; label: string; value: number }>;
   unchanged: boolean;
+  /** adicionar = cria o registro do período · atualizar = preenche métricas vazias · substituir = troca valores existentes. */
+  action?: "adicionar" | "atualizar" | "substituir" | null;
 };
 
 export type MetricChange = {
+  /** adicionar = diferença gravada como novo resultado · atualizar = corrige a última atualização (ex.: valor menor). */
+  action?: "adicionar" | "atualizar" | null;
   creativeId: string;
   campaign: string;
   adSet: string;
@@ -115,6 +123,8 @@ export type ValidateOptions = {
   period?: { start: string; end: string } | null;
   /** "Hoje" em São Paulo (yyyy-MM-dd), para derivar status. */
   today: string;
+  /** Valores informados são TOTAIS ACUMULADOS (desde o início) — grava só a diferença. */
+  cumulative?: boolean;
 };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -290,6 +300,8 @@ export function validateImport(bundle: ImportBundle, existing: ExistingSnapshot,
   const seenCampaignIds = new Set<string>(), seenCampaignNames = new Set<string>();
   const seenSetIds = new Set<string>(), seenAdIds = new Set<string>();
   let anyMetrics = false;
+  /** O que acontece com os resultados do anúncio na importação com período (mostrado na prévia). */
+  const resultActions = new Map<ImportAd, "adicionar" | "substituir">();
 
   bundle.campaigns.forEach((c, i) => {
     const cpath = `Campanha ${i + 1}${c.name ? ` (${c.name})` : ""}`;
@@ -366,12 +378,23 @@ export function validateImport(bundle: ImportBundle, existing: ExistingSnapshot,
       const m = ad.metrics;
       if (m.sales !== null && m.conversations !== null && m.sales > m.conversations) add("warning", "ad-sales-gt-conv", apath, `${m.sales} vendas para ${m.conversations} conversas — confira se as vendas são do mesmo período/anúncio.`);
       if (m.sales !== null && m.sales > 0 && m.revenue === null) add("info", "ad-no-revenue", apath, "Vendas informadas sem faturamento.");
-      if (adMatch && period && existing.periodMetrics.some(p => p.creative_id === adMatch.id && !(p.period_start === period.start && p.period_end === period.end) && p.period_start <= period.end && p.period_end >= period.start)) {
-        add("warning", "ad-period-overlap", apath, "Este anúncio já tem métricas de outro período que se sobrepõe a este. Os dois serão mantidos; confira os relatórios.", true);
+      if (adMatch && period && hasMetrics) {
+        const own = existing.periodMetrics.filter(p => p.creative_id === adMatch.id);
+        const same = own.some(p => p.period_start === period.start && p.period_end === period.end && p.source !== "manual_update");
+        // Atualização manual INTEIRAMENTE dentro do período importado deixa de contar (o importado prevalece) — não duplica.
+        const overlapping = own.filter(p => !(p.period_start === period.start && p.period_end === period.end && p.source !== "manual_update")
+          && p.period_start <= period.end && p.period_end >= period.start
+          && !(p.source === "manual_update" && p.period_start >= period.start && p.period_end <= period.end));
+        if (overlapping.length) {
+          // Nunca grava dois registros que se sobrepõem no mesmo anúncio (somariam investimento, conversas etc. em dobro).
+          add("error", "ad-period-overlap", apath, `Este anúncio já tem resultados em ${overlapping.map(p => `${p.period_start.split("-").reverse().join("/")} a ${p.period_end.split("-").reverse().join("/")}`).join("; ")}, que se sobrepõem ao período informado. Para não duplicar, nada será gravado: importe só os itens já cadastrados (a prévia deixa escolher qual registro substituir), marque “Totais acumulados” se os valores forem o total desde o início, ou corrija o período.`);
+        }
+        resultActions.set(ad, same ? "substituir" : "adicionar");
       }
       if (ad.notes) add("info", "ad-notes", apath, `Observação: ${ad.notes}`);
       // Registro existente mantém o nome gravado (diferenças de caixa/acentos não reescrevem nada).
-      return { ...ad, name: adMatch?.name ?? ad.name, action: adMatch ? "update" : "create", existingId: adMatch?.id ?? null, hasMetrics };
+      const resultAction = hasMetrics && period ? resultActions.get(ad) ?? "adicionar" : undefined;
+      return { ...ad, name: adMatch?.name ?? ad.name, action: adMatch ? "update" : "create", existingId: adMatch?.id ?? null, hasMetrics, ...(resultAction ? { resultAction } : {}) };
     };
 
     c.adSets.forEach((s, j) => {
@@ -508,10 +531,17 @@ export function validateImport(bundle: ImportBundle, existing: ExistingSnapshot,
   const everyAd = campaigns.flatMap(c => c.adSets.flatMap(s => s.ads));
   const existingOnly = !audiences.length && campaigns.length > 0 && anyMetrics
     && campaigns.every(c => c.action === "update" && c.adSets.length > 0 && c.adSets.every(s => s.action === "update" && s.ads.every(a => a.action === "update" || (!!s.autoIdentified && !s.existingId))));
-  const metricsUpdate = existingOnly && !period;
+  // "Totais acumulados": os valores são o total desde o início do anúncio → grava só a diferença
+  // (com período = período de referência da diferença; sem período = depois do último dado até hoje).
+  const cumulative = !!options.cumulative;
+  if (cumulative) {
+    for (let i = issues.length - 1; i >= 0; i--) if (issues[i].id.startsWith("ad-period-overlap:")) issues.splice(i, 1);
+    if (anyMetrics && !existingOnly) add("error", "cumulative-new", "atualização", "Totais acumulados só valem para campanhas, conjuntos e anúncios JÁ cadastrados (a diferença é calculada sobre o total que já está no sistema). Cadastre os itens novos importando os resultados do período, ou remova-os do texto.");
+  }
+  const metricsUpdate = existingOnly && (!period || cumulative);
   // Com período, em itens só já cadastrados: atualiza o REGISTRO do período (lib/import/period-target.ts),
   // sem passar pela importação de estrutura. A sobreposição é resolvida no servidor (escolha do registro).
-  const periodUpdate = existingOnly && !!period;
+  const periodUpdate = existingOnly && !!period && !cumulative;
   if (periodUpdate) {
     for (let i = issues.length - 1; i >= 0; i--) if (issues[i].id.startsWith("ad-period-overlap:")) issues.splice(i, 1);
     bundle.campaigns.forEach((c, i) => {
@@ -529,6 +559,9 @@ export function validateImport(bundle: ImportBundle, existing: ExistingSnapshot,
       if (ignored.length || setIgnored) add("warning", "partial-ignored", cpath, `Atualização só de métricas: ${[...ignored, setIgnored && "dados do conjunto"].filter(Boolean).join(", ")} informado(s) no texto NÃO serão alterados.`);
     });
     for (const ad of everyAd) if (!ad.hasMetrics && ad.existingId) add("info", "partial-no-metrics", ad.name, `"${ad.name}": nenhuma métrica informada — nada muda neste anúncio.`);
+    if (cumulative) add("info", "cumulative-mode", "atualização", period
+      ? `Totais acumulados: só a DIFERENÇA para o total já registrado de cada anúncio é gravada, no período ${period.start.split("-").reverse().join("/")} a ${period.end.split("-").reverse().join("/")}. Importar os mesmos totais de novo não muda nada.`
+      : "Totais acumulados sem período: a diferença é gravada do dia seguinte ao último dado até hoje. Se esse intervalo atravessar meses, ela conta no acumulado mas não é atribuída a um mês — informe o período para separar por mês.");
     add("info", "partial-mode", "atualização", "Atualização parcial: somente as métricas informadas mudam. Orçamento, investimento, alcance, impressões, datas, status e os demais anúncios ficam como estão (a menos que estejam no texto).");
   } else if (anyMetrics && !period) {
     add("error", "period-missing", "period", "Há métricas no arquivo, mas o período não foi informado. Informe o período das métricas (início e fim) — ou, para só atualizar anúncios já cadastrados, informe apenas campanha e anúncio existentes.");
