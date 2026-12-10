@@ -43,11 +43,11 @@ export async function CltReportsPage({ module }: { module: CltModule }) {
     : { data: [], error: null };
   const movementError = movements.error?.message || "";
   // Resultados importados por anúncio/período entram no mês do FIM do período; lançamentos antigos da mesma campanha dentro do período não são somados de novo.
-  const merged = await withImportedPeriodResults(s, campaignIds, (results.data || []) as CltCampaignResultEntry[]);
+  const merged = await withImportedPeriodResults(s, campaignIds, (results.data || []) as CltCampaignResultEntry[], Object.fromEntries((campaigns.data || []).map(c => [c.id, c.starts_on])));
   // Custo por mensagem: só investimento elegível (conjuntos/campanhas de mensagens).
   const history = await loadHistoryInput(s, (campaigns.data || []).map(c => ({ id: c.id, company_id: c.company_id, name: c.name, objective: c.objective, starts_on: c.starts_on, ends_on: c.ends_on, campaign_status: c.campaign_status ?? null })));
   const messaging = messagingPoints(buildHistoryFacts(history).facts);
-  const note = merged.crossMonthPeriods ? " Resultados importados por período aparecem no mês em que o período termina." : "";
+  const note = merged.crossMonthPeriods ? " Resultados registrados num período que atravessa meses não entram num mês específico (só no acumulado ou em intervalos que os contenham)." : "";
   // Início real de cada resultado importado por período: o intervalo de dias não rateia períodos que cruzam a borda.
   const reportResults = merged.results.map(r => ({ ...r, period_start: importedPeriodStart(r) }));
   // Taxas de Gancho/Retenção informadas (migration 20261108100000) — por anúncio; sem a migration, o bloco fica vazio.

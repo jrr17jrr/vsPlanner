@@ -13,15 +13,19 @@
  *  3. o lançamento da campanha é descartado quando, na mesma data, já há
  *     detalhe por conjunto/anúncio, ou quando a data está num período importado.
  *
- * Mês de referência: lançamento manual → mês da data; período importado →
- * mês do ÚLTIMO dia (regra dos relatórios). Períodos que atravessam meses
- * ficam sinalizados (sem dados diários não dá para dividir sem inventar).
+ * Mês de referência: lançamento manual → mês da data; período → o mês em que
+ * ele está inteiro. Período que atravessa meses (importado ou diferença
+ * acumulada) não é atribuído a nenhum mês (sem dados diários não dá para
+ * dividir sem inventar) — conta no acumulado e em intervalos que o contenham.
+ * O início do período é limitado ao início da campanha, e períodos importados
+ * contidos num maior do mesmo anúncio não contam de novo (lib/clt/results-period.ts).
  *
  * Custo por mensagem = investimento ELEGÍVEL (fatos do tipo "mensagens")
  * ÷ conversas desses mesmos fatos. ThruPlay/engajamento/etc. nunca entram.
  */
 
 import { effectivePeriodRows, isManualUpdate } from "@/lib/clt/ad-metrics";
+import { clampToCampaignStart, markSuperseded, type Span } from "@/lib/clt/results-period";
 
 export type ResultType ="mensagens" | "visualizacoes" | "vendas" | "engajamento" | "alcance" | "trafego" | "leads" | "outro";
 export type FactType = ResultType | "misto" | null;
@@ -104,6 +108,8 @@ export type HistoryFact = {
    * num mês específico.
    */
   unattributed?: boolean;
+  /** Períodos importados maiores do mesmo anúncio que prevalecem sobre este quando também estão no filtro. */
+  superseded_by?: Span[];
   m: Metrics;
 };
 
@@ -174,14 +180,15 @@ export function buildHistoryFacts(input: HistoryInput): { facts: HistoryFact[]; 
 
   // 1) Por período: importados e atualizações manuais ("Atualizar resultados").
   //    Só o IMPORTADO substitui outros dados; a atualização é um acréscimo (e deixa de contar se um importado do mesmo anúncio a cobre).
-  const periods = effectivePeriodRows(input.periodMetrics.filter(m => campaigns.has(m.campaign_id)).map(m => ({ ...m, period_start: day(m.period_start), period_end: day(m.period_end) })));
+  const starts = Object.fromEntries(input.campaigns.map(c => [c.id, c.starts_on]));
+  const periods = markSuperseded(effectivePeriodRows(clampToCampaignStart(input.periodMetrics.filter(m => campaigns.has(m.campaign_id)).map(m => ({ ...m, period_start: day(m.period_start), period_end: day(m.period_end) })), starts)));
   const imported = periods.filter(m => !isManualUpdate(m));
   for (const m of periods) {
     const t = setType(m.ad_set_id);
     const update = isManualUpdate(m);
-    const crossMonth = !update && m.period_start.slice(0, 7) !== m.period_end.slice(0, 7);
-    const unattributed = update && m.period_start.slice(0, 7) !== m.period_end.slice(0, 7);
-    facts.push({ campaign_id: m.campaign_id, company_id: companyOf(m.campaign_id), ad_set_id: m.ad_set_id, creative_id: m.creative_id, date: m.period_end, month: m.period_end.slice(0, 7), period_start: m.period_start, period_end: m.period_end, source: update ? "atualizacao" : "importado", type: t.type, typeOrigin: t.origin, crossMonth, ...(unattributed ? { unattributed } : {}), m: importedMetrics(m) });
+    const spansMonths = m.period_start.slice(0, 7) !== m.period_end.slice(0, 7);
+    const crossMonth = !update && spansMonths;
+    facts.push({ campaign_id: m.campaign_id, company_id: companyOf(m.campaign_id), ad_set_id: m.ad_set_id, creative_id: m.creative_id, date: m.period_end, month: m.period_end.slice(0, 7), period_start: m.period_start, period_end: m.period_end, source: update ? "atualizacao" : "importado", type: t.type, typeOrigin: t.origin, crossMonth, ...(spansMonths ? { unattributed: true } : {}), ...(m.superseded_by ? { superseded_by: m.superseded_by } : {}), m: importedMetrics(m) });
   }
   // Períodos sobrepostos (diferentes) do mesmo anúncio — os dois continuam gravados; avisamos.
   const byCreative = new Map<string, typeof imported>();
@@ -332,16 +339,15 @@ export type PeriodFilter = { kind: "month"; month: string } | { kind: "range"; f
  * do intervalo; os parciais são devolvidos em `partial` (não são rateados).
  */
 export function filterFacts(facts: HistoryFact[], period: PeriodFilter): { facts: HistoryFact[]; partial: HistoryFact[] } {
-  if (period.kind === "all") return { facts, partial: [] };
-  if (period.kind === "month") {
-    // Diferença acumulada que atravessa meses: não é atribuída ao mês (vai para `partial`).
-    const from = `${period.month}-01`, to = `${period.month}-31`;
-    return { facts: facts.filter(f => f.month === period.month && !f.unattributed), partial: facts.filter(f => f.unattributed && f.period_start <= to && f.period_end >= from) };
-  }
-  const from = period.from || "0000-01-01", to = period.to || "9999-12-31";
+  // Todo o período: cada resultado uma vez (período contido num maior do mesmo anúncio não conta de novo).
+  if (period.kind === "all") return { facts: facts.filter(f => !f.superseded_by?.length), partial: [] };
+  // Mês ou intervalo: só o que está INTEIRO dentro; o que atravessa a borda vai para `partial` (nunca rateado).
+  const from = period.kind === "month" ? `${period.month}-01` : period.from || "0000-01-01";
+  const to = period.kind === "month" ? `${period.month}-31` : period.to || "9999-12-31";
+  const inRange = (s: { start: string; end: string }) => s.start >= from && s.end <= to;
   const inside: HistoryFact[] = [], partial: HistoryFact[] = [];
   for (const f of facts) {
-    if (f.period_start >= from && f.period_end <= to) inside.push(f);
+    if (inRange({ start: f.period_start, end: f.period_end })) { if (!f.superseded_by?.some(inRange)) inside.push(f); }
     else if (f.period_start <= to && f.period_end >= from) partial.push(f);
   }
   return { facts: inside, partial };
@@ -362,7 +368,7 @@ export function monthLabel(month: string): string {
 /** Evolução de uma campanha mês a mês (meses com dados). */
 export function campaignEvolution(facts: HistoryFact[], campaignId: string): { month: string; summary: HistorySummary }[] {
   const own = facts.filter(f => f.campaign_id === campaignId);
-  return monthsWithData(own).reverse().map(month => ({ month, summary: summarize(own.filter(f => f.month === month && !f.unattributed)) }));
+  return monthsWithData(own).reverse().map(month => ({ month, summary: summarize(filterFacts(own, { kind: "month", month }).facts) }));
 }
 
 // -------------------------------------------------------------- comparação
@@ -414,9 +420,9 @@ export function compareInsight(summaries: HistorySummary[], objective: ResultTyp
 
 /** Pontos elegíveis para custo por mensagem (usados pelos painéis/relatórios existentes). */
 /** `period_start`/`period_end`: intervalo real do dado (importado por período ou dia do lançamento) — usado pelos relatórios com período personalizado. */
-export type MessagingPoint = { campaign_id: string; company_id: string; date: string; month: string; spend: number; messages: number; period_start?: string; period_end?: string; cumulative?: boolean };
+export type MessagingPoint = { campaign_id: string; company_id: string; date: string; month: string; spend: number; messages: number; period_start?: string; period_end?: string; cumulative?: boolean; superseded_by?: Span[] };
 export function messagingPoints(facts: HistoryFact[]): MessagingPoint[] {
-  return facts.filter(f => f.type === "mensagens").map(f => ({ campaign_id: f.campaign_id, company_id: f.company_id, date: f.date, month: f.month, spend: f.m.spend ?? 0, messages: f.m.messages ?? 0, period_start: f.period_start, period_end: f.period_end, ...(f.source === "atualizacao" ? { cumulative: true } : {}) }));
+  return facts.filter(f => f.type === "mensagens").map(f => ({ campaign_id: f.campaign_id, company_id: f.company_id, date: f.date, month: f.month, spend: f.m.spend ?? 0, messages: f.m.messages ?? 0, period_start: f.period_start, period_end: f.period_end, ...(f.source === "atualizacao" ? { cumulative: true } : {}), ...(f.superseded_by ? { superseded_by: f.superseded_by } : {}) }));
 }
 export function messagingCost(points: MessagingPoint[]): { spend: number; messages: number; cost: number | null } {
   const spend = round2(points.reduce((a, p) => a + p.spend, 0));

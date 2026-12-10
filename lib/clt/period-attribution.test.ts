@@ -13,8 +13,10 @@ const imp = (over: Partial<PeriodMetricFullRow> = {}): PeriodMetricFullRow => ({
   id: "imp", campaign_id: "cabo", ad_set_id: "s1", creative_id: "a1", period_start: "2026-09-30", period_end: "2026-10-29",
   spend: 206.22, conversations: 21, sales: 37, revenue: 9360, impressions: 17981, reach: 8167, link_clicks: null, leads: null, source: "import", ...over,
 });
-const counted = (rows: PeriodMetricFullRow[]) => mergeAdLevelResults([], rows).rows as unknown as CountedRow[];
-const entries = (rows: PeriodMetricFullRow[]) => periodResultsToEntries(mergePeriodResults([], rows).imported).map((e) => ({ ...e, period_start: e.id.split(":")[2] }));
+// Início real da campanha (o período importado 30/09–29/10 é limitado a ele e conta em outubro, como na tela).
+const STARTS = { cabo: "2026-10-15" };
+const counted = (rows: PeriodMetricFullRow[]) => mergeAdLevelResults([], rows, STARTS).rows as unknown as CountedRow[];
+const entries = (rows: PeriodMetricFullRow[]) => periodResultsToEntries(mergePeriodResults([], rows, STARTS).imported).map((e) => ({ ...e, period_start: e.id.split(":")[2] }));
 const month = (m: string): ReportPeriod => ({ kind: "month", month: m });
 const metrics = (rows: PeriodMetricFullRow[], p: ReportPeriod) => periodMetrics({ period: p, campaignIds: new Set(["cabo"]), results: entries(rows), messaging: [] });
 
@@ -37,7 +39,7 @@ describe("período de referência na atualização", () => {
   });
 
   it("recusa período dentro da importação (o importado prevaleceria), futuro ou invertido", () => {
-    expect(validateReference({ start: "2026-10-15", end: "2026-10-15" }, TODAY, counted([imp()]))).toMatch(/dentro da importação de 30\/09\/2026 a 29\/10\/2026/);
+    expect(validateReference({ start: "2026-10-15", end: "2026-10-15" }, TODAY, counted([imp()]))).toMatch(/dentro da importação de 15\/10\/2026 a 29\/10\/2026/); // período efetivo (limitado ao início da campanha)
     expect(validateReference({ start: "2026-11-04", end: "2026-11-04" }, TODAY, [])).toMatch(/futuro/);
     expect(validateReference({ start: "2026-10-10", end: "2026-10-01" }, TODAY, [])).toMatch(/antes da inicial/);
     expect(validateReference({ start: "2026-10-01", end: "2026-10-31" }, TODAY, counted([imp()]))).toBeNull();

@@ -83,7 +83,9 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const isMoney = (k: AdMetricKey) => k === "spend" || k === "revenue";
 
 /** Totais atuais do anúncio; null = nenhuma linha informou aquele campo. Taxas: a do registro mais recente (nunca soma). */
-export function currentTotals(rows: CountedRow[]): Totals {
+export function currentTotals(allRows: CountedRow[]): Totals {
+  // Período importado contido num maior do mesmo anúncio não conta de novo no total (lib/clt/results-period.ts).
+  const rows = allRows.filter((r) => !(Array.isArray(r.superseded_by) && r.superseded_by.length));
   const out = Object.fromEntries(AD_METRICS.map((m) => [m.key, null])) as Totals;
   const latest = latestRates(rows as Parameters<typeof latestRates>[0]);
   for (const m of AD_METRICS) {
@@ -157,7 +159,24 @@ export function planAdResultUpdate(input: {
    * vale a regra antiga: do dia seguinte ao último dado até hoje.
    */
   reference?: { start: string; end: string } | null;
+  /**
+   * Totais acumulados do Importador ("desde o início do anúncio"): a
+   * diferença só pode ser do que aconteceu DEPOIS do último dado já
+   * registrado. Se o período informado começa antes disso (ex.: 04/11 a
+   * 10/12 com novembro já registrado), o período gravado passa a começar no
+   * dia seguinte ao último dado (01/12 a 10/12) — a diferença fica no mês
+   * certo e novembro não muda.
+   */
+  fromLastData?: boolean;
 }): { error: string } | UpdatePlan {
+  if (input.reference && input.fromLastData) {
+    const lastDay = input.rows.map((r) => String(r.period_end ?? r.entry_date).slice(0, 10)).sort().at(-1);
+    const ref = input.reference;
+    // Reimportação do mesmo acumulado (corrigido): ajusta a diferença já gravada que termina na mesma data.
+    const same = input.updateRows.find((u) => u.period_end === ref.end && u.period_start >= ref.start);
+    if (same) input = { ...input, reference: { start: same.period_start, end: same.period_end } };
+    else if (lastDay && lastDay >= ref.start && lastDay < ref.end) input = { ...input, reference: { start: addDays(lastDay, 1), end: ref.end } };
+  }
   if (input.reference) {
     const err = validateReference(input.reference, input.today, input.rows);
     if (err) return { error: err };

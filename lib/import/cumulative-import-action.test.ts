@@ -126,6 +126,28 @@ describe("Totais acumulados (com período): só a diferença, sem duplicar", () 
     expect(totalsOfAd().impressions).toBe(5000);
   });
 
+  it("totais desde o início com período que começa num mês já registrado: a diferença vai só para depois do último dado (novembro não muda)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-10T12:00:00-03:00"));
+    try {
+      // Novembro já importado: R$ 500 / 100 conversas. Totais desde o início em 09/12: 100 + 500 + 200 = 800 / 160.
+      tables.clt_ad_period_metrics.push({ id: "pm-nov", company_id: "co", campaign_id: "cmp-1", ad_set_id: SET, creative_id: "ad-1", user_id: USER, period_start: "2026-11-01", period_end: "2026-11-30", source: "import", spend: 500, conversations: 100 });
+      const period = { start: "2026-11-01", end: "2026-12-09" };
+      const p = await previewSmartImportAction({ companyId: "co", content: text(800, 160), period, valueMode: "acumulado" });
+      expect(p.preview!.metricChanges![0]).toMatchObject({ action: "adicionar", periodStart: "2026-12-01", periodEnd: "2026-12-09" });
+      expect(p.preview!.issues.some((i) => i.id.startsWith("metrics-cross-month"))).toBe(false);
+      const r = await confirmSmartImportAction({ companyId: "co", content: text(800, 160), period, valueMode: "acumulado", confirmed: [] });
+      expect(r.error).toBeUndefined();
+      expect(rpcCalls[0].args).toMatchObject({ p_period_start: "2026-12-01", p_period_end: "2026-12-09" });
+      expect(rpcCalls[0].args.p_values as Row).toMatchObject({ spend: 200, conversations: 50 });
+      expect(tables.clt_ad_period_metrics.find((m) => m.id === "pm-nov")).toMatchObject({ spend: 500, conversations: 100 });
+      // Os mesmos totais de novo: nada a gravar (sem duplicar).
+      const again = await confirmSmartImportAction({ companyId: "co", content: text(800, 160), period, valueMode: "acumulado", confirmed: [] });
+      expect(again.error).toMatch(/Há erros/);
+      expect(rpcCalls).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("totais acumulados com item NOVO: bloqueado (não há total anterior para comparar)", async () => {
     const p = await previewSmartImportAction({ companyId: "co", content: `Campanha: AIV | Mensagens\nConjunto: Público local\nAnúncio: Anúncio novo\nInvestimento: 10`, period: NOV, valueMode: "acumulado" });
     expect(p.preview!.canImport).toBe(false);

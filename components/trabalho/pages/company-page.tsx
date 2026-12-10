@@ -81,11 +81,13 @@ export async function CltCompanyPage({id,aba,module}:{id:string;aba?:string|stri
  if(followersQuery.error&&!missingTable(followersQuery.error.code))console.error("Instagram followers query failed",followersQuery.error);
  const setIds=(setsQuery.data||[]).map(s=>s.id);
  const creativesQuery=await supabase.from("clt_ad_creatives").select("*").in("ad_set_id",setIds.length?setIds:["00000000-0000-0000-0000-000000000000"]);
- const mergedResults=await withImportedPeriodResults(supabase,companyCampaignIds,(resultsQuery.data||[]) as CltCampaignResultEntry[]);
+ // Início de cada campanha: limita o início dos períodos importados antes de atribuir a meses (lib/clt/results-period.ts).
+ const campaignStarts=Object.fromEntries(campaigns.map(c=>[c.id,c.starts_on]));
+ const mergedResults=await withImportedPeriodResults(supabase,companyCampaignIds,(resultsQuery.data||[]) as CltCampaignResultEntry[],campaignStarts);
  // Custo por mensagem da visão geral: só investimento elegível (conjuntos/campanhas de mensagens).
  const messaging=messagingPoints(buildHistoryFacts(await loadHistoryInput(supabase,campaigns.map(c=>({id:c.id,company_id:c.company_id,name:c.name,objective:c.objective,starts_on:c.starts_on,ends_on:c.ends_on,campaign_status:c.campaign_status??null})))).facts);
  const periodRows=(periodQuery.error?[]:periodQuery.data||[]) as unknown as PeriodMetricFullRow[];
- const levelRows=mergeAdLevelResults((levelResultsQuery.data||[]) as CltAdLevelResult[],periodRows).rows;
+ const levelRows=mergeAdLevelResults((levelResultsQuery.data||[]) as CltAdLevelResult[],periodRows,campaignStarts).rows;
  const adUpdates=(adUpdatesQuery.error?[]:adUpdatesQuery.data||[]) as AdResultUpdate[];
  const adUpdatesAvailable=!adUpdatesQuery.error;
  const periodChanges=(periodChangesQuery.error?[]:periodChangesQuery.data||[]) as AdResultPeriodChange[];

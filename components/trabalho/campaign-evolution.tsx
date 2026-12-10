@@ -78,8 +78,8 @@ function MonthlyPanel({ rows, eligible }: CampaignEvolutionProps) {
   ];
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">A campanha é a mesma em todos os meses. Cada resultado entra no mês do seu período; importados que atravessam meses entram no mês em que terminam.</p>
-      {b.unattributed.rows.length > 0 && <p className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-muted-foreground"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />{b.unattributed.rows.length} atualização(ões) de totais acumulados atravessam meses e não foram atribuídas a nenhum mês (sem dado diário não há como separar). Elas contam no acumulado. Para separar, use “Editar período” no histórico de atualizações do anúncio.</p>}
+      <p className="text-xs text-muted-foreground">A campanha é a mesma em todos os meses. Cada resultado entra no mês do seu período; um registro que atravessa meses não entra em nenhum mês (só no acumulado), e o acumulado nunca conta o mesmo resultado duas vezes.</p>
+      {b.unattributed.rows.length > 0 && <p className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-muted-foreground"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />{b.unattributed.rows.length} registro(s) de resultados atravessam meses e não foram atribuídos a nenhum mês (sem dado diário não há como separar). Eles contam no acumulado. Para separar, importe os resultados de cada mês ou use “Editar período” no histórico de atualizações do anúncio.</p>}
       {/* Celular: um card por mês. */}
       <div className="space-y-2 md:hidden">
         {lines.map((l) => (

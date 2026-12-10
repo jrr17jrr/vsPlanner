@@ -29,7 +29,9 @@ export async function prepareAdResultUpdate(
   userId: string,
   creativeId: string,
   values: Partial<Record<AdMetricKey, number | null>>,
-  reference?: { start: string; end: string } | null
+  reference?: { start: string; end: string } | null,
+  /** Importador com "Totais acumulados": a diferença começa depois do último dado registrado (ver planAdResultUpdate). */
+  opts: { fromLastData?: boolean } = {}
 ): Promise<{ error: string } | PreparedAdUpdate> {
   const { data: ad } = await db.from("clt_ad_creatives").select("id,ad_set_id").eq("id", creativeId).eq("user_id", userId).maybeSingle();
   if (!ad) return { error: "Anúncio não encontrado." };
@@ -62,10 +64,10 @@ export async function prepareAdResultUpdate(
   if (manual.error && !isMissingSchemaError(manual.error)) return { error: manual.error.message };
 
   const periodRows = (period.data ?? []) as unknown as PeriodMetricFullRow[];
-  const rows = mergeAdLevelResults((manual.data ?? []) as CltAdLevelResult[], periodRows).rows.filter((r) => r.creative_id === creativeId) as unknown as CountedRow[];
+  const rows = mergeAdLevelResults((manual.data ?? []) as CltAdLevelResult[], periodRows, { [campaign.id]: campaign.starts_on }).rows.filter((r) => r.creative_id === creativeId) as unknown as CountedRow[];
   const updateRows = effectivePeriodRows(periodRows).filter(isManualUpdate).map((r) => ({ ...r, period_start: String(r.period_start).slice(0, 10), period_end: String(r.period_end).slice(0, 10) })) as unknown as UpdateRow[];
 
-  const plan = planAdResultUpdate({ rows, updateRows, values, today: todayKeySaoPaulo(), campaignStart: campaign.starts_on, reference: reference ?? null });
+  const plan = planAdResultUpdate({ rows, updateRows, values, today: todayKeySaoPaulo(), campaignStart: campaign.starts_on, reference: reference ?? null, fromLastData: !!opts.fromLastData });
   if ("error" in plan) return { error: plan.error };
 
   return {

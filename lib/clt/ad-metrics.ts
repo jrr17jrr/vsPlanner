@@ -1,6 +1,7 @@
 import type { CltAdLevelResult } from "@/types/database.types";
 import { EXTRA_METRIC_KEYS, type ExtraMetricKey } from "@/lib/clt/result-metrics";
 import { INFORMED_KEYS, type InformedKey } from "@/lib/clt/video-rates";
+import { clampToCampaignStart, markSuperseded, type Span } from "@/lib/clt/results-period";
 
 /**
  * Métricas importadas por anúncio e período (`clt_ad_period_metrics`)
@@ -66,6 +67,10 @@ export type AdLevelRow = CltAdLevelResult & Partial<Record<ExtraMetricKey | Info
   source?: "import" | "manual_update";
   /** Campos não informados nesta linha. */
   unknown?: string[];
+  /** Períodos importados MAIORES do mesmo anúncio que se sobrepõem a este (lib/clt/results-period.ts). */
+  superseded_by?: Span[];
+  /** Sobreposição parcial com outro período importado do mesmo anúncio (avisar; nunca soma em dobro). */
+  overlap_conflict?: boolean;
 };
 
 /** Atualização manual dos totais ("Atualizar resultados") — é só um acréscimo: nunca esconde outros dados. */
@@ -84,7 +89,7 @@ export function effectivePeriodRows<T extends { creative_id: string; period_star
 const num = (v: number | string | null | undefined) => (v === null || v === undefined || v === "" ? null : Number(v));
 const day = (d: string) => String(d).slice(0, 10);
 
-export function periodRowToLevel(m: PeriodMetricFullRow): AdLevelRow {
+export function periodRowToLevel(m: PeriodMetricFullRow & { superseded_by?: Span[]; overlap_conflict?: boolean }): AdLevelRow {
   const fields: Array<[keyof CltAdLevelResult | ExtraMetricKey | InformedKey, number | null]> = [
     ["spent_amount", num(m.spend)],
     ["messages", num(m.conversations)],
@@ -113,13 +118,19 @@ export function periodRowToLevel(m: PeriodMetricFullRow): AdLevelRow {
     source: isManualUpdate(m) ? ("manual_update" as const) : ("import" as const),
     profile_visits: 0, appointments: 0,
     unknown: [...NOT_IMPORTED, ...fields.filter(([, v]) => v === null).map(([k]) => k)],
+    ...(m.superseded_by ? { superseded_by: m.superseded_by } : {}),
+    ...(m.overlap_conflict ? { overlap_conflict: true } : {}),
   } as AdLevelRow;
   for (const [k, v] of fields) (row as Record<string, unknown>)[k] = v ?? 0;
   return row;
 }
 
-export function mergeAdLevelResults(legacy: CltAdLevelResult[], period: PeriodMetricFullRow[]): { rows: AdLevelRow[]; excludedLegacy: number } {
-  const all = effectivePeriodRows(period).map(periodRowToLevel);
+/**
+ * `campaignStarts` (id → início da campanha): limita o início de cada período
+ * ao início da campanha antes de atribuir a meses (lib/clt/results-period.ts).
+ */
+export function mergeAdLevelResults(legacy: CltAdLevelResult[], period: PeriodMetricFullRow[], campaignStarts?: Record<string, string | null | undefined>): { rows: AdLevelRow[]; excludedLegacy: number } {
+  const all = markSuperseded(effectivePeriodRows(clampToCampaignStart(period, campaignStarts))).map(periodRowToLevel);
   // Só o IMPORTADO substitui lançamentos antigos; a atualização manual soma a diferença por cima deles.
   const imported = all.filter((p) => p.source === "import");
   const covered = (r: CltAdLevelResult) => imported.some(p =>
@@ -144,7 +155,8 @@ export function unknownFields(rows: object[]): Set<string> {
  */
 export function withImportedCampaignTotals<T extends { id: string; spent_amount: number | string; messages: number; sales: number }>(campaigns: T[], period: Array<Pick<PeriodMetricFullRow, "campaign_id" | "spend" | "conversations" | "sales"> & Partial<Pick<PeriodMetricFullRow, "creative_id" | "period_start" | "period_end" | "source">>>): T[] {
   const sums = new Map<string, { spend: number; conversations: number; sales: number }>();
-  const counted = period.every((p) => p.creative_id && p.period_start && p.period_end) ? effectivePeriodRows(period as Array<PeriodMetricFullRow>) : period;
+  // Acumulado: período contido num maior do mesmo anúncio não conta de novo (lib/clt/results-period.ts).
+  const counted = period.every((p) => p.creative_id && p.period_start && p.period_end) ? markSuperseded(effectivePeriodRows(period as Array<PeriodMetricFullRow>)).filter((r) => !r.superseded_by) : period;
   for (const m of counted) {
     const s = sums.get(m.campaign_id) ?? { spend: 0, conversations: 0, sales: 0 };
     s.spend = Math.round((s.spend + (num(m.spend) ?? 0)) * 100) / 100;

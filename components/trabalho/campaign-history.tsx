@@ -59,11 +59,11 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 
 function Notes({ summary, partial = 0, unattributed = 0 }: { summary: HistorySummary; partial?: number; unattributed?: number }) {
   const notes: string[] = [];
-  if (unattributed > 0) notes.push(`${unattributed} atualização(ões) de totais acumulados cobrem este mês e outro(s) — sem saber em que dia aconteceram, não foram atribuídas a este mês (contam no acumulado). Use "Editar período" no histórico do anúncio para indicar o período certo.`);
+  if (unattributed > 0) notes.push(`${unattributed} registro(s) de resultados cobrem este mês e outro(s) — sem saber em que dia aconteceram, não foram atribuídos a este mês (contam no acumulado). Importe os resultados de cada mês ou use "Editar período" no histórico do anúncio para indicar o período certo.`);
   if (summary.unclassifiedSpend > 0) notes.push(`${brl(summary.unclassifiedSpend)} sem classificação de objetivo — não entram no custo por mensagem. Classifique os conjuntos na aba "Classificação".`);
   if (summary.mixedSpend > 0) notes.push(`${brl(summary.mixedSpend)} lançados no total da campanha, que tem conjuntos com objetivos diferentes — não dá para separar e não entram no custo por mensagem.`);
   if (summary.otherMessages > 0) notes.push(`${int(summary.otherMessages)} conversa(s) vieram de conjuntos que não são de mensagens e não entram no custo por mensagem.`);
-  if (summary.crossMonthFacts > 0) notes.push(`${summary.crossMonthFacts} registro(s) importado(s) atravessam meses e foram contados no mês em que o período termina (sem dados diários, não há rateio).`);
+  if (summary.crossMonthFacts > 0) notes.push(`${summary.crossMonthFacts} registro(s) importado(s) atravessam meses: contam no acumulado e em intervalos que os contenham inteiros, mas não em um mês específico (sem dados diários, não há rateio).`);
   if (summary.reachNotSummable) notes.push("Alcance não é somável entre anúncios/períodos — exibido só quando há um único registro.");
   if (partial > 0) notes.push(`${partial} período(s) importado(s) ficam parcialmente fora do intervalo e não foram incluídos (sem rateio).`);
   if (!notes.length) return null;

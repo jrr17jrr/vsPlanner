@@ -27,11 +27,13 @@ import { importedPeriodStart } from "@/lib/clt/period-results";
  * mesma das páginas originais.
  */
 
-async function resultsFor(campaignIds: string[]) {
+async function resultsFor(campaigns: { id: string; starts_on: string }[]) {
+  const campaignIds = campaigns.map(c => c.id);
   const s = await createSupabaseServerClient();
   const { data, error } = campaignIds.length ? await s.from("clt_campaign_result_entries").select("*").in("campaign_id", campaignIds) : { data: [], error: null };
   if (error) throw error;
-  return { s, merged: await withImportedPeriodResults(s, campaignIds, (data || []) as CltCampaignResultEntry[]) };
+  // Início de cada campanha: limita o início dos períodos importados antes de atribuir a meses.
+  return { s, merged: await withImportedPeriodResults(s, campaignIds, (data || []) as CltCampaignResultEntry[], Object.fromEntries(campaigns.map(c => [c.id, c.starts_on]))) };
 }
 
 export async function CltDashboardPage({ module }: { module: CltModule }) {
@@ -41,7 +43,7 @@ export async function CltDashboardPage({ module }: { module: CltModule }) {
 
 export async function CltCompaniesPage({ module, clients = [] }: { module: CltModule; clients?: { id: string; name: string }[] }) {
   const d = await getCltDashboardData(module);
-  const { s, merged } = await resultsFor(d.campaigns.map(c => c.id));
+  const { s, merged } = await resultsFor(d.campaigns);
   // Seguidores do Instagram só das empresas deste módulo (RLS: só do dono). Erro/migration pendente = sem seção, página segue normal.
   const companyIds = d.companies.map(c => c.id);
   const followers = companyIds.length ? await (s as unknown as SupabaseClient).from("clt_instagram_followers").select("id,company_id,followers,recorded_at").in("company_id", companyIds) : { data: [], error: null };
@@ -68,7 +70,7 @@ export async function CltImportPage({ module }: { module: CltModule }) {
 
 export async function CltAnalysesPage({ module }: { module: CltModule }) {
   const d = await getCltDashboardData(module);
-  const { s, merged } = await resultsFor(d.campaigns.map(c => c.id));
+  const { s, merged } = await resultsFor(d.campaigns);
   // Histórico mensal/comparação: mesmas campanhas (mesmo módulo e empresas) já carregadas acima.
   const history = await loadHistoryInput(s, d.campaigns.map(c => ({ id: c.id, company_id: c.company_id, name: c.name, objective: c.objective, starts_on: c.starts_on, ends_on: c.ends_on, campaign_status: c.campaign_status ?? null })));
   const messaging = messagingPoints(buildHistoryFacts(history).facts);

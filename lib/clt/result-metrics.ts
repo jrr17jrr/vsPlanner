@@ -1,4 +1,5 @@
 import { formatMoneyPrecise } from "@/lib/format";
+import { REACH_NOT_SUMMABLE, reachSummable } from "@/lib/clt/results-period";
 /**
  * Métricas de resultado (CLT e MKT) — puro, compartilhado por formulário,
  * telas de anúncio/conjunto/campanha/empresa e relatórios.
@@ -104,13 +105,15 @@ export type LevelTotals = Record<CountRowKey, number> & {
   ratio: RatioBase;
   /** Campos que NENHUMA linha informou. */
   unknown: Set<string>;
+  /** O mesmo anúncio informou alcance em mais de um período: alcance não é somável (lib/clt/results-period.ts). */
+  reachNotSummable: boolean;
 };
 
 const unknownOf = (r: object) => new Set("unknown" in r && Array.isArray((r as { unknown: unknown }).unknown) ? ((r as { unknown: string[] }).unknown) : []);
 
 /** Soma linhas de anúncio/conjunto/campanha (sem decidir quais contam — isso é de quem chama). */
 export function levelTotals(rows: object[], eligible: (r: object) => boolean = () => false): LevelTotals {
-  const t = { spent: 0, revenue: 0, msgSpent: 0, msgMessages: 0, ratio: emptyRatio(), unknown: new Set<string>() } as LevelTotals;
+  const t = { spent: 0, revenue: 0, msgSpent: 0, msgMessages: 0, ratio: emptyRatio(), unknown: new Set<string>(), reachNotSummable: !reachSummable(rows) } as LevelTotals;
   for (const k of COUNT_ROW_KEYS) t[k] = 0;
   const get = (r: object, k: string) => Number((r as Record<string, unknown>)[k] ?? 0) || 0;
   for (const r of rows) {
@@ -149,7 +152,8 @@ export function levelCards(t: LevelTotals): Record<MetricSection | "custos", Lev
       card("revenue", "Faturamento", u("generated_revenue") ? null : fmtMoney(t.revenue)),
       card("roas", "ROAS", u("spent_amount", "generated_revenue") ? null : t.spent ? fmtRoas(t.revenue / t.spent) : "—"),
       n("impressions", "Impressões"),
-      n("reach", "Alcance (soma)"),
+      // Mesmo anúncio em mais de um período: alcance único não se soma.
+      t.reachNotSummable ? { key: "reach", label: "Alcance", value: REACH_NOT_SUMMABLE, muted: true } : n("reach", "Alcance (soma)"),
       n("engagements", "Interações"),
       n("leads", "Leads"),
     ],

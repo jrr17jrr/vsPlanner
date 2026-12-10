@@ -1,35 +1,33 @@
 import { levelTotals, type LevelTotals } from "@/lib/clt/result-metrics";
-import { isCumulativeDiff } from "@/lib/clt/report-period";
+import { accumulatedRows, selectForRange, spanOf, type Span } from "@/lib/clt/results-period";
 import { latestRates } from "@/lib/clt/video-rates";
 
 /**
  * Continuidade de UMA campanha entre meses (CLT e MKT) — puro.
  *
  * A campanha é sempre a mesma (mesmo id); os resultados ficam separados pelo
- * período de cada registro:
+ * período de cada registro (regras em lib/clt/results-period.ts):
  *  - registro dentro de um único mês → aquele mês;
- *  - importado por período que atravessa meses → mês em que termina (regra de
- *    sempre dos relatórios; o período importado é um dado fechado);
- *  - DIFERENÇA ACUMULADA ("Atualizar resultados"/totais acumulados) que
- *    atravessa meses → "sem mês definido": conta no acumulado e em intervalos
- *    que a contenham inteira, mas nunca é atribuída a um mês sem informação.
+ *  - registro (importado ou diferença acumulada) que atravessa meses → "sem
+ *    mês definido": conta no acumulado e em intervalos que o contenham
+ *    inteiro, mas nunca é atribuído a um mês (dezembro não recebe resultados
+ *    de novembro). O início é limitado ao início da campanha antes (quem
+ *    carrega os dados faz isso), então um export do Meta que começa antes da
+ *    campanha continua no mês certo;
+ *  - período importado contido num maior do MESMO anúncio que também está no
+ *    período escolhido não conta de novo.
  * Nada é rateado, estimado ou inventado.
  */
 
-export type TimelineRow = { id?: string | null; entry_date: string; period_start?: string | null; period_end?: string | null; source?: string | null } & object;
+export type TimelineRow = { id?: string | null; entry_date: string; period_start?: string | null; period_end?: string | null; source?: string | null; superseded_by?: Span[] | null } & object;
 
+export const rowSpan = (r: TimelineRow) => spanOf(r);
 const day = (d: string | null | undefined) => String(d ?? "").slice(0, 10);
-export const rowSpan = (r: TimelineRow) => {
-  const end = day(r.period_end || r.entry_date);
-  const start = day(r.period_start || r.entry_date) || end;
-  return { start, end };
-};
 
-/** Mês do registro (yyyy-MM) ou null quando não dá para atribuir com segurança. */
+/** Mês do registro (yyyy-MM) ou null quando ele atravessa meses (não dá para atribuir com segurança). */
 export function monthOfRow(r: TimelineRow): string | null {
   const s = rowSpan(r);
-  if (s.start.slice(0, 7) === s.end.slice(0, 7)) return s.end.slice(0, 7);
-  return isCumulativeDiff(r) ? null : s.end.slice(0, 7);
+  return s.start.slice(0, 7) === s.end.slice(0, 7) ? s.end.slice(0, 7) : null;
 }
 
 /** O registro entra no intervalo [from, to]? Inteiro dentro = "in"; cruza a borda = "partial". */
@@ -39,45 +37,32 @@ export function rowInRange(r: TimelineRow, from: string, to: string): "in" | "ou
   return s.start <= to && s.end >= from ? "partial" : "out";
 }
 
-/** Linhas de um mês (mesma regra de `monthOfRow`) + as que cobrem o mês mas não podem ser atribuídas. */
+/** Linhas de um mês + as que cobrem o mês mas não podem ser atribuídas a ele (atravessam meses). */
 export function rowsOfMonth<T extends TimelineRow>(rows: T[], month: string): { rows: T[]; unattributed: T[] } {
-  const from = `${month}-01`, to = `${month}-31`;
-  const inMonth: T[] = [], unattributed: T[] = [];
-  for (const r of rows) {
-    const m = monthOfRow(r);
-    if (m === month) inMonth.push(r);
-    else if (m === null && rowInRange(r, from, to) !== "out") unattributed.push(r);
-  }
-  return { rows: inMonth, unattributed };
+  const r = selectForRange(rows, { from: `${month}-01`, to: `${month}-31` });
+  return { rows: r.rows, unattributed: r.partial };
 }
 
 /**
- * Linhas de um intervalo de datas. Importado que cruza a borda fica de fora
- * (como nos relatórios com intervalo de dias) e é devolvido em `partial`.
+ * Linhas de um intervalo de datas. Registro que cruza a borda fica de fora
+ * (como nos relatórios) e é devolvido em `partial`.
  */
 export function rowsOfRange<T extends TimelineRow>(rows: T[], from: string, to: string): { rows: T[]; partial: T[] } {
-  const inside: T[] = [], partial: T[] = [];
-  for (const r of rows) {
-    const w = rowInRange(r, from, to);
-    if (w === "in") inside.push(r);
-    else if (w === "partial") partial.push(r);
-  }
-  return { rows: inside, partial };
+  const r = selectForRange(rows, { from, to });
+  return { rows: r.rows, partial: r.partial };
 }
 
 export type MonthBucket = { month: string; rows: number; totals: LevelTotals };
 
-/** Mês a mês (mais antigo primeiro), o que ficou sem mês definido e o acumulado. */
+/** Mês a mês (mais antigo primeiro), o que ficou sem mês definido e o acumulado (cada resultado uma única vez). */
 export function monthlyBreakdown<T extends TimelineRow>(rows: T[], eligible?: (r: object) => boolean): { months: MonthBucket[]; unattributed: { rows: T[]; totals: LevelTotals }; accumulated: LevelTotals } {
-  const byMonth = new Map<string, T[]>();
-  const unattributed: T[] = [];
-  for (const r of rows) {
-    const m = monthOfRow(r);
-    if (m === null) unattributed.push(r);
-    else byMonth.set(m, [...(byMonth.get(m) ?? []), r]);
-  }
-  const months = [...byMonth.keys()].sort().map((month) => ({ month, rows: byMonth.get(month)!.length, totals: levelTotals(byMonth.get(month)!, eligible) }));
-  return { months, unattributed: { rows: unattributed, totals: levelTotals(unattributed, eligible) }, accumulated: levelTotals(rows, eligible) };
+  const monthsWithRows = [...new Set(rows.map(monthOfRow).filter((m): m is string => m !== null))].sort();
+  const months = monthsWithRows
+    .map((month) => { const own = rowsOfMonth(rows, month).rows; return { month, rows: own.length, totals: levelTotals(own, eligible) }; })
+    .filter((m) => m.rows > 0);
+  const counted = accumulatedRows(rows);
+  const unattributed = counted.filter((r) => monthOfRow(r) === null);
+  return { months, unattributed: { rows: unattributed, totals: levelTotals(unattributed, eligible) }, accumulated: levelTotals(counted, eligible) };
 }
 
 // ------------------------------------------------------------------ versões
@@ -123,7 +108,7 @@ export function versionBuckets<T extends TimelineRow>(rows: T[], versions: Campa
   });
   // Antes do início da 1ª versão (dados anteriores à data de início cadastrada) também ficam à parte.
   const counted = new Set(versions.flatMap((v) => rowsOfRange(rows, v.start, v.end ?? "9999-12-31").rows));
-  const crossing = rows.filter((r) => !counted.has(r));
+  const crossing = accumulatedRows(rows).filter((r) => !counted.has(r));
   return { buckets, crossing, crossingTotals: levelTotals(crossing, eligible) };
 }
 
@@ -167,6 +152,8 @@ export function metricValue(t: LevelTotals, key: string, rows: number): number |
     case "cpmsg": return t.msgMessages > 0 && t.msgSpent > 0 ? Math.round((t.msgSpent / t.msgMessages) * 100) / 100 : null;
     case "cpthru": return !unknown("thruplays") && t.thruplays > 0 && t.spent > 0 ? Math.round((t.spent / t.thruplays) * 100) / 100 : null;
     case "roas": return !unknown("generated_revenue") && t.spent > 0 ? Math.round((t.revenue / t.spent) * 100) / 100 : null;
+    // Alcance do mesmo anúncio em mais de um período não é somável.
+    case "reach": return unknown("reach") || t.reachNotSummable ? null : t.reach;
     default: {
       const v = (t as unknown as Record<string, number>)[key];
       return unknown(key) || typeof v !== "number" ? null : v;

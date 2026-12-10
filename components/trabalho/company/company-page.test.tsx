@@ -85,15 +85,20 @@ describe("resultados da empresa — referência IG Predial 30/09 a 29/10/2026", 
     revenue: ad.metrics?.revenue_brl ?? null, impressions: ad.metrics?.impressions ?? null,
   }))));
 
+  // Início real de cada campanha = primeiro início dos conjuntos (é o que a importação grava em starts_on).
+  const starts = Object.fromEntries((file.campaigns as unknown as { ad_sets: { start_at_local?: string }[] }[]).map((c, i) => ["c" + i, c.ad_sets.map(s => s.start_at_local?.slice(0, 10)).filter((s): s is string => !!s).sort()[0] ?? "2026-09-30"]));
+
   it("este mês mostra 80 mensagens, 38 vendas, R$ 9.610,00, R$ 843,17 e 48.283 impressões (sem duplicar)", () => {
     expect(rows).toHaveLength(9);
+    // Período 30/09–29/10, mas todas as campanhas começaram em outubro → o período é limitado ao início e conta em outubro.
+    expect(Object.values(starts).every(s => s.startsWith("2026-10"))).toBe(true);
     // Um lançamento antigo dentro do período NÃO pode somar de novo.
     const legacy = [{ campaign_id: "c0", entry_date: "2026-10-20" }];
-    const merged = mergePeriodResults(legacy, rows);
+    const merged = mergePeriodResults(legacy, rows, starts);
     expect(merged.excludedLegacy).toBe(1);
     // Objetivo real do arquivo (engagement_to_whatsapp) → todo o investimento é elegível para mensagens.
     const history = buildHistoryFacts({
-      campaigns: file.campaigns.map((c, i) => ({ id: "c" + i, company_id: "ig", name: "c" + i, objective: c.objective, starts_on: "2026-09-30", ends_on: "2026-10-29" })),
+      campaigns: file.campaigns.map((c, i) => ({ id: "c" + i, company_id: "ig", name: "c" + i, objective: c.objective, starts_on: starts["c" + i], ends_on: "2026-10-29" })),
       adSets: rows.map((r, i) => ({ id: "s" + i, campaign_id: r.campaign_id, name: "s" + i })),
       campaignEntries: [], adLevelEntries: [],
       periodMetrics: rows.map((r, i) => ({ ...r, ad_set_id: "s" + i, creative_id: "a" + i })),
@@ -111,7 +116,7 @@ describe("resultados da empresa — referência IG Predial 30/09 a 29/10/2026", 
   it("Visão Geral segue o período: campanhas do período × histórico; mês sem campanhas mostra zero", () => {
     // Relógio em 31/10/2026: as 7 campanhas (30/09 a 29/10) estiveram em execução em outubro.
     const campaigns = Array.from({ length: 7 }, (_, i) => ({ id: "c" + i, starts_on: "2026-09-30", ends_on: "2026-10-29", campaign_status: "finalizada" }));
-    const merged = mergePeriodResults([], rows);
+    const merged = mergePeriodResults([], rows, starts);
     const oct = text(renderToStaticMarkup(<CompanyResultsSummary results={periodResultsToEntries(merged.imported)} campaigns={campaigns} />));
     expect(oct).toMatch(/Campanhas do período 7 7 no histórico/);
     expect(oct).toMatch(/0 ativa\(s\) agora · 0 pausada\(s\) · 7 finalizada\(s\)/);

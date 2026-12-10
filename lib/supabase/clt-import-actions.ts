@@ -142,7 +142,8 @@ async function prepareMetricsUpdate(db: SupabaseClient, userId: string, preview:
     if (!ad.existingId || !ad.hasMetrics) continue;
     const values = adValues(ad);
     // Totais acumulados COM período: a diferença é atribuída a esse período (nunca a outro mês).
-    const r = await prepareAdResultUpdate(db, userId, ad.existingId, values, preview.period ?? null);
+    // A diferença começa depois do último dado já registrado (ex.: acumulado 04/11–10/12 com novembro registrado → 01/12–10/12).
+    const r = await prepareAdResultUpdate(db, userId, ad.existingId, values, preview.period ?? null, { fromLastData: true });
     const base = { creativeId: ad.existingId, campaign: c.name, adSet: s.name, adSetAutoIdentified: !!s.autoIdentified, ad: ad.name };
     const sameOf = (updated: Record<string, unknown>) => (Object.keys(values) as AdMetricKey[]).filter((k) => !(k in updated)).map((k) => ({ key: k, label: LABEL[k] ?? k, value: values[k]! }));
     if ("error" in r) {
@@ -151,6 +152,11 @@ async function prepareMetricsUpdate(db: SupabaseClient, userId: string, preview:
       continue;
     }
     prepared.push(r);
+    // Diferença que atravessa meses: conta no acumulado, mas não é atribuída a um mês — avisar antes de gravar.
+    if (r.plan.periodStart.slice(0, 7) !== r.plan.periodEnd.slice(0, 7)) {
+      const br = (d: string) => d.split("-").reverse().join("/");
+      preview.issues.push({ id: `metrics-cross-month:${ad.existingId}`, level: "warning", path: `${c.name} › ${ad.name}`, message: `A diferença será gravada de ${br(r.plan.periodStart)} a ${br(r.plan.periodEnd)}, que atravessa meses: ela conta no acumulado da campanha, mas não entra no resultado de um mês específico. Para separar por mês, informe o período do mês (ex.: 01/12 a 10/12) ou importe os resultados de cada mês.` });
+    }
     changes.push({
       ...base, action: r.plan.mode === "ajuste" ? "atualizar" : "adicionar", periodStart: r.plan.periodStart, periodEnd: r.plan.periodEnd, unchanged: false, same: sameOf(r.plan.updated),
       changes: (Object.keys(r.plan.updated) as AdMetricKey[]).map((k) => ({ key: k, label: LABEL[k] ?? k, before: r.plan.previous[k] ?? null, after: r.plan.updated[k]! })),

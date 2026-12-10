@@ -1,4 +1,4 @@
-import { costPerMessage, costPerSale, cpc, cpm, ctr, roas, type ReportMetrics } from "@/lib/clt/report-period";
+import { costPerMessage, costPerSale, cpc, cpm, ctr, reachValue, roas, type ReportMetrics } from "@/lib/clt/report-period";
 import { NEW_FOLLOWERS_LABEL, formatMetric, type MetricFormat } from "@/lib/clt/result-metrics";
 
 /**
@@ -45,7 +45,8 @@ export const REPORT_METRICS: ReportMetricDef[] = [
   v("faturamento", "Faturamento", "principal", (m) => m.faturamento, "money"),
   v("resultado", "Resultado após anúncios", "principal", (m) => m.resultado, "money", { perCampaign: false }),
   v("impressions", "Impressões", "principal", (m) => m.impressions, "int"),
-  v("reach", "Alcance (soma)", "principal", (m) => m.reach, "int", { short: "Alcance" }),
+  // Mesmo anúncio em mais de um período no relatório: alcance não é somável ("—").
+  v("reach", "Alcance (soma)", "principal", reachValue, "int", { short: "Alcance" }),
   v("engagements", "Interações", "principal", (m) => m.engagements, "int"),
   v("leads", "Leads", "principal", (m) => m.leads, "int"),
 

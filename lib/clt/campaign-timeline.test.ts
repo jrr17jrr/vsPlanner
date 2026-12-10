@@ -16,10 +16,10 @@ const cross = row("x", "2026-11-20", "2026-12-03", 50, 5, "manual_update");
 const importCross = row("i", "2026-10-25", "2026-11-05", 70, 7, "import");
 
 describe("mês de cada resultado", () => {
-  it("dentro do mês → o mês; importado atravessando meses → mês final; diferença acumulada atravessando meses → sem mês", () => {
+  it("dentro do mês → o mês; qualquer registro atravessando meses (importado ou diferença) → sem mês", () => {
     expect(monthOfRow(nov)).toBe("2026-11");
     expect(monthOfRow(dec)).toBe("2026-12");
-    expect(monthOfRow(importCross)).toBe("2026-11");
+    expect(monthOfRow(importCross)).toBeNull();
     expect(monthOfRow(cross)).toBeNull();
   });
 
@@ -40,9 +40,8 @@ describe("mês de cada resultado", () => {
 });
 
 describe("relatórios respeitam o período", () => {
-  it("diferença acumulada que atravessa meses NÃO entra no mês final (fica em partial)", () => {
-    expect(spanInPeriod({ start: "2026-11-20", end: "2026-12-03" }, { kind: "month", month: "2026-12" })).toBe("in");
-    expect(spanInPeriod({ start: "2026-11-20", end: "2026-12-03" }, { kind: "month", month: "2026-12" }, { strict: true })).toBe("partial");
+  it("registro que atravessa meses NÃO entra no mês final (fica em partial), importado ou diferença", () => {
+    expect(spanInPeriod({ start: "2026-11-20", end: "2026-12-03" }, { kind: "month", month: "2026-12" })).toBe("partial");
     const results = [
       { id: "update:c:2026-11-20:2026-12-03", campaign_id: "c", entry_date: "2026-12-03", period_start: "2026-11-20", spent_amount: 50, generated_revenue: 0, views: 0, impressions: 0, thruplays: 0, messages: 5, sales: 0 },
       { id: "update:c:2026-12-01:2026-12-02", campaign_id: "c", entry_date: "2026-12-02", period_start: "2026-12-01", spent_amount: 120, generated_revenue: 0, views: 0, impressions: 0, thruplays: 0, messages: 20, sales: 0 },
@@ -50,8 +49,8 @@ describe("relatórios respeitam o período", () => {
     ];
     const m = periodMetrics({ period: { kind: "month", month: "2026-12" }, campaignIds: new Set(["c"]), results, messaging: [] });
     expect(m).toMatchObject({ gasto: 120, messages: 20, partial: 1 });
-    // Importado atravessando meses segue a regra de sempre (mês final).
-    expect(periodMetrics({ period: { kind: "month", month: "2026-11" }, campaignIds: new Set(["c"]), results, messaging: [] })).toMatchObject({ gasto: 70, partial: 1 });
+    // Importado 25/10–05/11 também atravessa meses: nem outubro nem novembro (nunca rateado).
+    expect(periodMetrics({ period: { kind: "month", month: "2026-11" }, campaignIds: new Set(["c"]), results, messaging: [] })).toMatchObject({ gasto: 0, partial: 2 });
     // Nov–Dez inteiros: tudo entra uma vez.
     expect(periodMetrics({ period: { kind: "months", from: "2026-10", to: "2026-12" }, campaignIds: new Set(["c"]), results, messaging: [] }).gasto).toBe(240);
     expect(periodMetrics({ period: { kind: "all" }, campaignIds: new Set(["c"]), results, messaging: [] }).gasto).toBe(240);

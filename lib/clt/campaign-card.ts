@@ -1,4 +1,5 @@
 import type { FactType, ResultType } from "@/lib/clt/history";
+import { reachSummable } from "@/lib/clt/results-period";
 
 /**
  * Os TRÊS indicadores do card de cada campanha (CLT e MKT), adaptados ao
@@ -52,7 +53,8 @@ function specFor(type: ResultType | null, rows: CardRow[]): Spec {
     case "vendas": return { label: "Vendas", cost: "Custo por venda", value: sum("sales") };
     case "leads": return { label: "Leads", cost: "Custo por lead", value: sum("leads") };
     case "trafego": return { label: "Cliques no link", cost: "CPC", value: sum("link_clicks"), costOf: (r) => ratio("link_clicks")(r) };
-    case "alcance": return { label: "Alcance", cost: "CPM", value: sum("reach"), costOf: (r) => ratio("impressions", 1000)(r) };
+    // Alcance do mesmo anúncio em mais de um período não é somável ("—").
+    case "alcance": return { label: "Alcance", cost: "CPM", value: (r) => (reachSummable(r) ? sum("reach")(r) : null), costOf: (r) => ratio("impressions", 1000)(r) };
     default: return { label: "Resultados", cost: "Custo por resultado", value: () => null };
   }
 }

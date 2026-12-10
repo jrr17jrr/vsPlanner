@@ -1,6 +1,7 @@
 import type { CltCampaignResultEntry } from "@/types/database.types";
 import { effectivePeriodRows, isManualUpdate } from "@/lib/clt/ad-metrics";
 import { EXTRA_METRIC_KEYS, addRatio, emptyRatio, ratioFromValues, type ExtraMetricKey, type RatioBase } from "@/lib/clt/result-metrics";
+import { clampToCampaignStart, markSuperseded, type Span } from "@/lib/clt/results-period";
 
 /**
  * Consolida as métricas importadas por período (`clt_ad_period_metrics`,
@@ -60,20 +61,33 @@ export type PeriodResult = {
   source: "import" | "manual_update";
   /** Base de CPC/CTR/CPM (só anúncios que informaram as duas pontas). */
   ratio: RatioBase;
+  /** Períodos maiores (do mesmo anúncio) que prevalecem sobre este grupo quando também estão no período escolhido. */
+  superseded_by?: Span[];
+  /** Anúncios que informaram alcance neste grupo (alcance não é somável entre períodos do mesmo anúncio). */
+  reach_keys: string[];
 } & Record<ExtraMetricKey, number>;
 
 const n = (v: number | string | null | undefined) => (v === null || v === undefined || v === "" ? 0 : Number(v));
 const opt = (v: number | string | null | undefined) => (v === null || v === undefined || v === "" ? null : Number(v));
 
-export function mergePeriodResults<T extends LegacyResultRow>(legacy: T[], periodMetrics: PeriodMetricRow[]) {
+/**
+ * `campaignStarts` (id → início da campanha): o início de cada período é
+ * limitado ao início da campanha antes de atribuir a meses. Períodos
+ * importados sobrepostos do mesmo anúncio ficam em grupos separados, com
+ * `superseded_by` (lib/clt/results-period.ts) — nunca somados em dobro.
+ */
+export function mergePeriodResults<T extends LegacyResultRow>(legacy: T[], periodMetrics: PeriodMetricRow[], campaignStarts?: Record<string, string | null | undefined>) {
   const groups = new Map<string, PeriodResult>();
+  const clamped = clampToCampaignStart(periodMetrics.map(m => ({ ...m, period_start: String(m.period_start).slice(0, 10), period_end: String(m.period_end).slice(0, 10) })), campaignStarts);
   // Atualização manual coberta por período importado do mesmo anúncio não conta (o importado prevalece).
-  const counted = periodMetrics.every(m => m.creative_id) ? effectivePeriodRows(periodMetrics as Array<PeriodMetricRow & { creative_id: string }>) : periodMetrics;
+  const counted = clamped.every(m => m.creative_id) ? markSuperseded(effectivePeriodRows(clamped as Array<PeriodMetricRow & { creative_id: string }>)) : clamped as Array<PeriodMetricRow & { superseded_by?: Span[] }>;
   for (const m of counted) {
     const start = String(m.period_start).slice(0, 10), end = String(m.period_end).slice(0, 10);
     const source = isManualUpdate(m) ? "manual_update" as const : "import" as const;
-    const key = `${m.campaign_id}|${start}|${end}|${source}`;
-    const g = groups.get(key) ?? { campaign_id: m.campaign_id, entry_date: end, period_start: start, period_end: end, spent_amount: 0, messages: 0, sales: 0, generated_revenue: 0, impressions: 0, views: 0, thruplays: 0, engagements: 0, reach: 0, link_clicks: 0, leads: 0, source, ratio: emptyRatio(), ...Object.fromEntries(EXTRA_METRIC_KEYS.map(k => [k, 0])) } as PeriodResult;
+    const sig = (m.superseded_by ?? []).map(s => `${s.start}~${s.end}`).sort().join(",");
+    const key = `${m.campaign_id}|${start}|${end}|${source}|${sig}`;
+    const g = groups.get(key) ?? { campaign_id: m.campaign_id, entry_date: end, period_start: start, period_end: end, spent_amount: 0, messages: 0, sales: 0, generated_revenue: 0, impressions: 0, views: 0, thruplays: 0, engagements: 0, reach: 0, link_clicks: 0, leads: 0, source, ratio: emptyRatio(), reach_keys: [] as string[], ...(m.superseded_by ? { superseded_by: m.superseded_by } : {}), ...Object.fromEntries(EXTRA_METRIC_KEYS.map(k => [k, 0])) } as unknown as PeriodResult;
+    if (m.reach !== null && m.reach !== undefined && (m.reach as unknown) !== "") g.reach_keys = [...g.reach_keys, m.creative_id ?? `c:${m.campaign_id}`];
     g.spent_amount = Math.round((g.spent_amount + n(m.spend)) * 100) / 100;
     g.messages += n(m.conversations);
     g.sales += n(m.sales);
@@ -103,15 +117,19 @@ export function mergePeriodResults<T extends LegacyResultRow>(legacy: T[], perio
 /** Início do período de um resultado por período (id `import:`/`update:<campanha>:<início>:<fim>`); null para lançamentos de um dia. */
 export function importedPeriodStart(entry: { id?: string | null }): string | null {
   const parts = /^(import|update):/.test(entry.id ?? "") ? entry.id!.split(":") : null;
-  return parts && parts.length === 4 ? parts[2] : null;
+  // 5ª parte (opcional): assinatura dos períodos maiores do mesmo anúncio (grupos distintos, mesmo intervalo).
+  return parts && (parts.length === 4 || parts.length === 5) ? parts[2] : null;
 }
 
 /** Períodos importados no formato de `clt_campaign_result_entries` (o que dashboards, análises e o PDF já usam). */
-export type PeriodEntry = CltCampaignResultEntry & Partial<Record<ExtraMetricKey, number>> & { ratio?: RatioBase };
+export type PeriodEntry = CltCampaignResultEntry & Partial<Record<ExtraMetricKey, number>> & { ratio?: RatioBase; period_start?: string | null; superseded_by?: Span[]; reach_keys?: string[] };
 
 export function periodResultsToEntries(imported: PeriodResult[]): PeriodEntry[] {
   return imported.map(p => ({
-    id: `${p.source === "manual_update" ? "update" : "import"}:${p.campaign_id}:${p.period_start}:${p.period_end}`,
+    id: `${p.source === "manual_update" ? "update" : "import"}:${p.campaign_id}:${p.period_start}:${p.period_end}${p.superseded_by?.length ? ":" + p.superseded_by.map(s => `${s.start}~${s.end}`).sort().join(",") : ""}`,
+    period_start: p.period_start,
+    ...(p.superseded_by ? { superseded_by: p.superseded_by } : {}),
+    reach_keys: p.reach_keys,
     user_id: "",
     campaign_id: p.campaign_id,
     entry_date: p.entry_date,

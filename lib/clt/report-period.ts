@@ -1,16 +1,16 @@
 import { messagingCost, monthLabel, shiftMonth, type MessagingPoint } from "@/lib/clt/history";
 import { EXTRA_METRIC_KEYS, addRatio, cpc as cpcOf, cpm as cpmOf, ctr as ctrOf, emptyRatio, rowRatioBase, type ExtraMetricKey, type RatioBase } from "@/lib/clt/result-metrics";
+import { reachSummable, type Span as ResultSpan } from "@/lib/clt/results-period";
 
 /**
  * Períodos dos Relatórios (CLT e MKT) — puro, usado pela prévia e pelo PDF.
  *
- * Regra de inclusão dos dados (sem ratear nada entre dias):
- *  - Períodos alinhados a meses (mês, intervalo de meses, ano): igual ao
- *    relatório mensal de sempre — cada dado entra pela DATA FINAL (o
- *    importado por período entra no mês em que termina).
- *  - Intervalo de dias: só entra o dado cujo período inteiro está dentro do
- *    intervalo. Importados que cruzam o início/fim ficam de fora e são
- *    contados em `partial` para o relatório avisar a limitação.
+ * Regra de inclusão dos dados (sem ratear nada entre dias — ver
+ * lib/clt/results-period.ts): em QUALQUER período (mês, intervalo de meses,
+ * ano ou dias) só entra o dado cujo período inteiro está dentro dele. O
+ * relatório de dezembro mostra só dezembro, mesmo que a campanha tenha
+ * começado em novembro; um registro que cruza a borda (ex.: 04/11 a 10/12)
+ * fica de fora e é contado em `partial` para o relatório avisar.
  * Cada dado entra no máximo uma vez (sem dupla contagem).
  */
 export type ReportPeriod =
@@ -97,18 +97,18 @@ export type Span = { start: string; end: string };
 
 /**
  * O dado entra no período? (ver regra no topo). `partial` = cruza a borda.
- * `strict`: diferença ACUMULADA ("Atualizar resultados"/totais acumulados) —
- * não se sabe em que dia ela aconteceu, então só entra num mês/intervalo se o
- * período dela estiver TODO dentro; se cruzar a borda, fica de fora e conta
- * em `partial` (nunca é atribuída a um mês sem informação suficiente).
+ * Vale para importados e diferenças acumuladas: sem dado diário, nada que
+ * atravesse a borda é atribuído ao período. (`_opts` mantido por compatibilidade.)
  */
-export function spanInPeriod(span: Span, p: ReportPeriod, opts?: { strict?: boolean }): "in" | "out" | "partial" {
+export function spanInPeriod(span: Span, p: ReportPeriod, _opts?: { strict?: boolean }): "in" | "out" | "partial" {
   const { from, to } = periodBounds(p);
   if (p.kind === "all") return "in";
-  if (p.kind !== "days" && !opts?.strict) return span.end >= from && span.end <= to ? "in" : "out";
   if (span.start >= from && span.end <= to) return "in";
   return span.start <= to && span.end >= from ? "partial" : "out";
 }
+
+/** Prevalece um período maior do mesmo anúncio que também está no período? (não conta de novo) */
+const supersededIn = (r: { superseded_by?: ResultSpan[] | null }, p: ReportPeriod) => !!r.superseded_by?.some((s) => spanInPeriod(s, p) === "in");
 
 // ------------------------------------------------------------------ dados
 
@@ -116,7 +116,7 @@ export function spanInPeriod(span: Span, p: ReportPeriod, opts?: { strict?: bool
 export const isCumulativeDiff = (r: { id?: string | null; source?: string | null; cumulative?: boolean }) =>
   r.cumulative === true || r.source === "manual_update" || String(r.id ?? "").startsWith("update:");
 
-export type ReportResult = { id?: string | null; source?: string | null; campaign_id: string; entry_date: string; spent_amount: number; generated_revenue: number; views: number; impressions: number; thruplays: number; messages: number; sales: number; period_start?: string | null; reach?: number | null; link_clicks?: number | null; leads?: number | null; engagements?: number | null; ratio?: RatioBase } & Partial<Record<ExtraMetricKey, number | null>>;
+export type ReportResult = { id?: string | null; source?: string | null; campaign_id: string; entry_date: string; spent_amount: number; generated_revenue: number; views: number; impressions: number; thruplays: number; messages: number; sales: number; period_start?: string | null; reach?: number | null; link_clicks?: number | null; leads?: number | null; engagements?: number | null; ratio?: RatioBase; superseded_by?: ResultSpan[] | null; reach_keys?: string[] } & Partial<Record<ExtraMetricKey, number | null>>;
 export type ReportMovement = { company_id: string; movement_date: string; kind: string; amount: number };
 export type ReportCampaign = { id: string; company_id: string; starts_on: string; planned_amount: number | null | undefined };
 
@@ -134,11 +134,18 @@ export type ReportMetrics = {
   deposito: number; credito: number; planned: number;
   /** Custo por mensagem: só investimento/conversas de campanhas/conjuntos de MENSAGENS. */
   msgSpend: number; msgMessages: number;
-  /** Resultados importados que cruzam a borda de um intervalo de dias (não incluídos). */
+  /** Resultados que cruzam a borda do período (não incluídos). */
   partial: number;
+  /** > 0: o mesmo anúncio informou alcance em mais de um período → alcance não é somável ("—"). */
+  reachMulti: number;
+  /** Quantidade de registros de resultados incluídos (0 = "Sem resultados registrados neste período"). */
+  records: number;
 } & RatioBase;
 
-export const EMPTY_METRICS: ReportMetrics = { gasto: 0, faturamento: 0, resultado: 0, views: 0, impressions: 0, thruplays: 0, messages: 0, sales: 0, reach: 0, linkClicks: 0, leads: 0, engagements: 0, reactions: 0, comments: 0, shares: 0, newFollowers: 0, video3s: 0, video75: 0, video100: 0, saves: 0, video25: 0, video50: 0, video95: 0, deposito: 0, credito: 0, planned: 0, msgSpend: 0, msgMessages: 0, partial: 0, ...emptyRatio() };
+export const EMPTY_METRICS: ReportMetrics = { gasto: 0, faturamento: 0, resultado: 0, views: 0, impressions: 0, thruplays: 0, messages: 0, sales: 0, reach: 0, linkClicks: 0, leads: 0, engagements: 0, reactions: 0, comments: 0, shares: 0, newFollowers: 0, video3s: 0, video75: 0, video100: 0, saves: 0, video25: 0, video50: 0, video95: 0, deposito: 0, credito: 0, planned: 0, msgSpend: 0, msgMessages: 0, partial: 0, reachMulti: 0, records: 0, ...emptyRatio() };
+
+/** Alcance do período; null quando não é somável (mesmo anúncio em mais de um período). */
+export const reachValue = (m: ReportMetrics) => (m.reachMulti > 0 ? null : m.reach);
 
 /** Campo de `ReportMetrics` de cada coluna nova. */
 const EXTRA_TO_METRIC: Record<ExtraMetricKey, keyof ReportMetrics> = { reactions: "reactions", comments: "comments", shares: "shares", new_followers: "newFollowers", video_plays_3s: "video3s", video_p75: "video75", video_p100: "video100", saves: "saves", video_p25: "video25", video_p50: "video50", video_p95: "video95" };
@@ -151,6 +158,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
  */
 export function periodMetrics(input: {
   period: ReportPeriod;
+  /**
+   * Período dos RESULTADOS das campanhas, quando diferente de `period`
+   * ("Resultados completos das campanhas": do início até o fim do período do
+   * relatório). Movimentações e planejado seguem `period`.
+   */
+  resultsPeriod?: ReportPeriod;
   campaignIds: Set<string>;
   results: ReportResult[];
   messaging: MessagingPoint[];
@@ -158,13 +171,18 @@ export function periodMetrics(input: {
   campaigns?: ReportCampaign[];
 }): ReportMetrics {
   const { period } = input;
+  const rp = input.resultsPeriod ?? period;
   const { from, to } = periodBounds(period);
   const out = { ...EMPTY_METRICS };
+  const counted: ReportResult[] = [];
   for (const r of input.results) {
     if (!input.campaignIds.has(r.campaign_id)) continue;
-    const where = spanInPeriod(resultSpan(r), period, { strict: isCumulativeDiff(r) });
+    const where = spanInPeriod(resultSpan(r), rp);
     if (where === "partial") { out.partial++; continue; }
     if (where === "out") continue;
+    // Período contido num maior do mesmo anúncio que também está no período: não conta de novo.
+    if (supersededIn(r, rp)) continue;
+    counted.push(r);
     out.gasto += Number(r.spent_amount || 0); out.faturamento += Number(r.generated_revenue || 0);
     out.views += Number(r.views || 0); out.impressions += Number(r.impressions || 0); out.thruplays += Number(r.thruplays || 0);
     out.messages += Number(r.messages || 0); out.sales += Number(r.sales || 0);
@@ -172,7 +190,9 @@ export function periodMetrics(input: {
     for (const k of EXTRA_METRIC_KEYS) out[EXTRA_TO_METRIC[k]] += Number(r[k] || 0);
     Object.assign(out, addRatio(out, rowRatioBase(r)));
   }
-  const elig = messagingCost(input.messaging.filter((p) => input.campaignIds.has(p.campaign_id) && spanInPeriod(pointSpan(p), period, { strict: !!p.cumulative }) === "in"));
+  out.records = counted.length;
+  out.reachMulti = reachSummable(counted) ? 0 : 1;
+  const elig = messagingCost(input.messaging.filter((p) => input.campaignIds.has(p.campaign_id) && spanInPeriod(pointSpan(p), rp) === "in" && !supersededIn(p, rp)));
   out.msgSpend = elig.spend; out.msgMessages = elig.messages;
   for (const m of input.movements ?? []) {
     if (m.movement_date < from || m.movement_date > to) continue;
@@ -223,6 +243,23 @@ export function campaignsInPeriod<T extends PeriodCampaign>(campaigns: T[], p: R
   if (p.kind === "all") return campaigns;
   const { from, to } = periodBounds(p);
   return campaigns.filter((c) => { const s = campaignRunSpan(c, today); return s.start <= to && s.end >= from; });
+}
+
+/**
+ * Campanhas com ATIVIDADE no período (independe da data de criação): em
+ * execução em algum dia dele ou com resultado registrado que toca o período.
+ */
+export function campaignsWithActivity<T extends PeriodCampaign>(campaigns: T[], p: ReportPeriod, today: string, results: ReportResult[]): T[] {
+  if (p.kind === "all") return campaigns;
+  const running = new Set(campaignsInPeriod(campaigns, p, today).map((c) => c.id));
+  const withResults = new Set(results.filter((r) => spanInPeriod(resultSpan(r), p) !== "out").map((r) => r.campaign_id));
+  return campaigns.filter((c) => running.has(c.id) || withResults.has(c.id));
+}
+
+/** "Resultados completos das campanhas": do início de cada campanha até o fim do período do relatório. */
+export function accumulatedResultsPeriod(p: ReportPeriod): ReportPeriod {
+  if (p.kind === "all") return p;
+  return { kind: "days", from: ALL_FROM, to: periodBounds(p).to };
 }
 
 /** Atalhos "Este mês" / "Mês passado" (São Paulo). */

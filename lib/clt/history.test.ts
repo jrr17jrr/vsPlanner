@@ -103,7 +103,7 @@ describe("histórico mensal", () => {
     periodMetrics: [
       P("a", "sa", "x1", "2026-09-01", "2026-09-30", 300, 30),
       P("a", "sa", "x1", "2026-10-01", "2026-10-31", 200, 40),
-      P("b", "sb", "x2", "2026-09-20", "2026-10-10", 100, 5), // atravessa meses → entra em outubro, sinalizado
+      P("b", "sb", "x2", "2026-09-20", "2026-10-10", 100, 5), // atravessa meses → não entra em nenhum mês (só no acumulado), sinalizado
     ],
     campaignEntries: [E("b", "2026-08-15", 50, 5)],
   };
@@ -112,10 +112,12 @@ describe("histórico mensal", () => {
     expect(monthsWithData(facts)).toEqual(["2026-10", "2026-09", "2026-08"]);
     expect(summarize(filterFacts(facts, { kind: "month", month: "2026-09" }).facts).totals.spend).toBe(300);
   });
-  it("período que atravessa meses entra no mês final e é sinalizado", () => {
-    const oct = summarize(filterFacts(facts, { kind: "month", month: "2026-10" }).facts);
-    expect(oct.totals.spend).toBe(300);
-    expect(oct.crossMonthFacts).toBe(1);
+  it("período que atravessa meses não entra no mês final (sem rateio), conta no acumulado e é sinalizado", () => {
+    const r = filterFacts(facts, { kind: "month", month: "2026-10" });
+    expect(summarize(r.facts).totals.spend).toBe(200);
+    expect(r.partial).toHaveLength(1);
+    expect(summarize(filterFacts(facts, { kind: "month", month: "2026-09" }).facts).totals.spend).toBe(300);
+    expect(summarize(filterFacts(facts, { kind: "all" }).facts).totals.spend).toBe(650);
     expect(warnings.filter(w => w.kind === "cross_month")).toHaveLength(1);
   });
   it("intervalo personalizado não rateia períodos parciais", () => {

@@ -15,6 +15,8 @@ export async function withImportedPeriodResults(
   supabase: unknown,
   campaignIds: string[],
   legacy: CltCampaignResultEntry[],
+  /** id → início da campanha: o início de cada período é limitado a ele antes de atribuir a meses. */
+  campaignStarts?: Record<string, string | null | undefined>,
 ): Promise<{ results: PeriodEntry[]; legacyKept: CltCampaignResultEntry[]; excludedLegacy: number; crossMonthPeriods: number; engagementVideo: boolean }> {
   if (!campaignIds.length) return { results: legacy, legacyKept: legacy, excludedLegacy: 0, crossMonthPeriods: 0, engagementVideo: false };
   const db = supabase as SupabaseClient;
@@ -24,7 +26,7 @@ export async function withImportedPeriodResults(
     if (!["42P01", "PGRST205", "PGRST204", "42703"].includes(String(error.code))) console.error("clt_ad_period_metrics", error);
     return { results: legacy, legacyKept: legacy, excludedLegacy: 0, crossMonthPeriods: 0, engagementVideo: false };
   }
-  const merged = mergePeriodResults(legacy, (data ?? []) as unknown as PeriodMetricRow[]);
+  const merged = mergePeriodResults(legacy, (data ?? []) as unknown as PeriodMetricRow[], campaignStarts);
   const imported = periodResultsToEntries(merged.imported);
   return { results: [...merged.legacy, ...imported], legacyKept: merged.legacy, excludedLegacy: merged.excludedLegacy, crossMonthPeriods: merged.crossMonthPeriods, engagementVideo };
 }
