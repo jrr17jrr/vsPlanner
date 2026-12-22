@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { registerPaymentAction } from "@/lib/supabase/financial-actions";
 import { PAYMENT_METHOD_LABEL } from "@/lib/finance-labels";
-import { PERSONAL_PAYER_NAME } from "@/lib/finance/personal-link";
+import { COMPANY_NAME, PERSONAL_PAYER_NAME } from "@/lib/finance/personal-link";
 import { formatCurrency, formatDate, parseMoneyInput as parseMoney, todayKeySaoPaulo } from "@/lib/format";
 import { isDebtCharge } from "@/lib/finance/debts";
 import { usePersonalAccounts } from "@/components/visionario/financeiro/use-personal-accounts";
@@ -25,7 +25,7 @@ import type { FinancialScope } from "@/lib/space-slugs";
  * desconto/acréscimo na própria cobrança e ela sai de A receber/A pagar;
  * desligado, é um pagamento parcial e o restante continua em aberto.
  *
- * Despesa da Visionário Dev paga pelo Ricardo Júnior: com "Descontar de
+ * Despesa da empresa paga pelo Ricardo Júnior: com "Descontar de
  * uma conta" ligado, o valor sai de uma conta do Financeiro PESSOAL (numa
  * única transação no banco); desligado, só registra quem pagou.
  */
@@ -46,7 +46,7 @@ export function MarkPaymentDialog({
 }) {
   const activeAccounts = accounts.filter((a) => a.is_active);
   const isEntrada = charge.kind === "entrada";
-  const payerChoice = scope === "visionario" && !isEntrada;
+  const payerChoice = scope !== "pessoal" && !isEntrada;
 
   const [amount, setAmount] = useState(remaining.toFixed(2).replace(".", ","));
   const [paymentDate, setPaymentDate] = useState(todayKeySaoPaulo());
@@ -139,7 +139,7 @@ export function MarkPaymentDialog({
                 <Select value={payerLabel} onValueChange={(v) => setPayerLabel(v as typeof payerLabel)} disabled={pending}>
                   <SelectTrigger aria-label="Quem pagou"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="empresa">Visionário Dev (caixa da empresa)</SelectItem>
+                    <SelectItem value="empresa">{COMPANY_NAME[scope]} (caixa da empresa)</SelectItem>
                     <SelectItem value="junior">{PERSONAL_PAYER_NAME}</SelectItem>
                   </SelectContent>
                 </Select>
@@ -229,14 +229,14 @@ export function MarkPaymentDialog({
                       <p className="text-xs text-muted-foreground">
                         {paymentDate < selectedPersonal.initial_balance_date
                           ? `A data é anterior ao saldo inicial de ${selectedPersonal.name} (${formatDate(selectedPersonal.initial_balance_date)}) — o saldo não muda.`
-                          : `Saldo de ${selectedPersonal.name}: ${formatCurrency(selectedPersonal.balance)} → ${formatCurrency(selectedPersonal.balance - value)}. A movimentação pessoal indicará que pagou “${charge.description}” da Visionário Dev.`}
+                          : `Saldo de ${selectedPersonal.name}: ${formatCurrency(selectedPersonal.balance)} → ${formatCurrency(selectedPersonal.balance - value)}. A movimentação pessoal indicará que pagou “${charge.description}” da ${COMPANY_NAME[scope]}.`}
                       </p>
                     )}
                     <PersonalCategoryPicker
                       categories={personal.categories}
                       value={personalCategoryId}
                       onChange={setPersonalCategoryId}
-                      onCreated={personal.addCategory}
+                      onCreated={personal.addCategory} defaultName={personal.defaultCategory}
                       disabled={pending}
                     />
                   </>

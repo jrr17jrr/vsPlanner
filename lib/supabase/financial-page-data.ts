@@ -12,10 +12,12 @@ import {
   listFinancialPayments,
   listFinancialPersonalLinks,
   listFinancialPaymentReversals,
+  listFinancialDebtEvents,
 } from "@/lib/supabase/repositories/financial.repository";
 import { listClients, listAllClientServices, listServices } from "@/lib/supabase/repositories/clients.repository";
 import { ensureFinancialDefaults, ensureRecurringChargesForSpace } from "@/lib/supabase/finance-core";
 import { listCardsData, materializeSubscriptions } from "@/lib/supabase/repositories/credit-cards.repository";
+import { listMySpaces } from "@/lib/supabase/repositories/spaces.repository";
 import { EMPTY_CARDS_DATA } from "@/lib/finance/credit-card";
 import type { FinancialScope } from "@/lib/space-slugs";
 import type { Space } from "@/types/database.types";
@@ -58,7 +60,7 @@ export async function loadFinanceiroPageData(scope: FinancialScope) {
     if (scope === "pessoal") await materializeSubscriptions(space.id).catch(() => undefined);
   }
 
-  const [cards, charges, payments, accounts, categories, referenceTypes, origins, clients, clientServices, services, personalLinks, reversals] =
+  const [cards, charges, payments, accounts, categories, referenceTypes, origins, clients, clientServices, services, personalLinks, reversals, debtEvents, companies] =
     await Promise.all([
       scope === "pessoal" ? listCardsData(space.id) : Promise.resolve(EMPTY_CARDS_DATA),
       listFinancialCharges(space.id),
@@ -72,6 +74,9 @@ export async function loadFinanceiroPageData(scope: FinancialScope) {
       listServices(space.id),
       listFinancialPersonalLinks(space.id),
       listFinancialPaymentReversals(space.id),
+      listFinancialDebtEvents(space.id),
+      // Empresas que podem ser vinculadas a uma categoria do Pessoal.
+      scope === "pessoal" ? listMySpaces().then((all) => all.filter((s) => s.type !== "personal").map((s) => ({ id: s.id, name: s.name }))) : Promise.resolve([]),
     ]);
 
   return {
@@ -86,6 +91,8 @@ export async function loadFinanceiroPageData(scope: FinancialScope) {
     services,
     personalLinks,
     reversals,
+    debtEvents,
+    companies,
     cards,
     permissions: { canCreate, canEdit, canDelete },
   };

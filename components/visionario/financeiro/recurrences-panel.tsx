@@ -16,7 +16,8 @@ import { AsyncConfirmDialog } from "@/components/shared/async-confirm-dialog";
 import { MarkPaymentDialog } from "@/components/visionario/financeiro/mark-payment-dialog";
 import { chargeStatus, remainingAmount } from "@/lib/financial-calc";
 import { FREQUENCY_LABEL } from "@/lib/finance-labels";
-import { resumeRecurrenceAction, stopRecurrenceAction, updateRecurrenceAction } from "@/lib/supabase/financial-actions";
+import { CancelSeriesDialog } from "@/components/financeiro/debts/debt-action-dialogs";
+import { resumeRecurrenceAction, updateRecurrenceAction } from "@/lib/supabase/financial-actions";
 import { formatCurrency, formatDate, formatMonthYear, parseMoneyInput, todayKeySaoPaulo } from "@/lib/format";
 import { nextOccurrence, parseDateKey } from "@/lib/recurrence";
 import { cn } from "@/lib/utils";
@@ -82,7 +83,8 @@ export function RecurrencesPanel({
   const [showPaid, setShowPaid] = useState(false);
   const [paying, setPaying] = useState<FinancialCharge | null>(null);
   const [editing, setEditing] = useState<RecurrenceRow | null>(null);
-  const [confirm, setConfirm] = useState<{ type: "stop" | "resume"; row: RecurrenceRow } | null>(null);
+  const [resuming, setResuming] = useState<RecurrenceRow | null>(null);
+  const [cancelling, setCancelling] = useState<RecurrenceRow | null>(null);
   const today = todayKeySaoPaulo();
 
   const rows = useMemo(() => {
@@ -227,11 +229,11 @@ export function RecurrencesPanel({
                         </Button>
                       )}
                       {origin.is_active ? (
-                        <Button size="sm" variant="ghost" className="h-8 text-destructive hover:text-destructive" onClick={() => setConfirm({ type: "stop", row })}>
+                        <Button size="sm" variant="ghost" className="h-8 text-destructive hover:text-destructive" onClick={() => setCancelling(row)}>
                           <StopCircle className="h-3.5 w-3.5" aria-hidden /> Cancelar
                         </Button>
                       ) : (
-                        <Button size="sm" variant="ghost" className="h-8" onClick={() => setConfirm({ type: "resume", row })}>
+                        <Button size="sm" variant="ghost" className="h-8" onClick={() => setResuming(row)}>
                           <PlayCircle className="h-3.5 w-3.5" aria-hidden /> Reativar
                         </Button>
                       )}
@@ -274,21 +276,26 @@ export function RecurrencesPanel({
       {editing && (
         <RecurrenceEditDialog scope={scope} row={editing} categories={categories.filter((c) => c.kind === kind)} onClose={() => setEditing(null)} />
       )}
-      {confirm && (
+      {cancelling && (
+        <CancelSeriesDialog
+          scope={scope}
+          origin={cancelling.origin}
+          charges={charges}
+          payments={payments}
+          chargeId={(cancelling.nextOpen ?? cancelling.overdue[0])?.id ?? null}
+          initialMode={cancelling.nextOpen ? "proximas" : "tudo"}
+          onOpenChange={(open) => !open && setCancelling(null)}
+        />
+      )}
+      {resuming && (
         <AsyncConfirmDialog
           open
-          onOpenChange={(open) => !open && setConfirm(null)}
-          title={confirm.type === "stop" ? `Cancelar a recorrência "${confirm.row.origin.description}"?` : `Reativar "${confirm.row.origin.description}"?`}
-          description={
-            confirm.type === "stop"
-              ? "Para de gerar novos vencimentos e remove os futuros ainda não pagos. Pagamentos e competências anteriores (inclusive atrasadas) continuam no histórico."
-              : "Volta a gerar vencimentos a partir da próxima competência. Os meses em que ficou cancelada não são cobrados."
-          }
-          confirmLabel={confirm.type === "stop" ? "Cancelar recorrência" : "Reativar"}
-          destructive={confirm.type === "stop"}
-          onConfirm={() =>
-            confirm.type === "stop" ? stopRecurrenceAction(scope, confirm.row.origin.id) : resumeRecurrenceAction(scope, confirm.row.origin.id)
-          }
+          onOpenChange={(open) => !open && setResuming(null)}
+          title={`Reativar "${resuming.origin.description}"?`}
+          description="Volta a gerar vencimentos a partir da próxima competência. Os meses em que ficou cancelada não são cobrados."
+          confirmLabel="Reativar"
+          destructive={false}
+          onConfirm={() => resumeRecurrenceAction(scope, resuming.origin.id)}
         />
       )}
     </section>

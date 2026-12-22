@@ -5,6 +5,8 @@ import type { FinancialCharge, FinancialPayment } from "@/types/database.types";
 /** Painel de Dívidas (SSR, sem navegador). Toque real no celular = verificação manual. */
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => undefined, push: () => undefined }) }));
 const noop = async () => ({});
+vi.mock("@/lib/supabase/debt-management-actions", () => new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : async () => ({})) }));
+vi.mock("@/lib/supabase/installment-actions", () => new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : async () => ({})) }));
 vi.mock("@/lib/supabase/debt-actions", () => new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : noop) }));
 vi.mock("@/lib/supabase/financial-actions", () => new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : noop) }));
 vi.mock("@/lib/supabase/financial-personal-link-actions", () => new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : noop) }));

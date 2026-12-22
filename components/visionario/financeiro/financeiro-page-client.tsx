@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { DebtsPanel } from "@/components/financeiro/debts/debts-panel";
+import type { CompanyOption } from "@/components/financeiro/category-link-dialog";
 import Link from "next/link";
 import {
   Plus,
@@ -56,6 +57,7 @@ import type {
   FinancialAccount,
   FinancialCategory,
   FinancialCharge,
+  FinancialDebtEvent,
   FinancialKind,
   FinancialOrigin,
   FinancialPayment,
@@ -126,11 +128,17 @@ export function FinanceiroPageClient({
   personalLinks = [],
   reversals = [],
   cards = EMPTY_CARDS_DATA,
+  debtEvents = [],
+  companies = [],
   permissions,
   initialTab = "visao",
 }: {
   /** Cartões de crédito (só no Pessoal). */
   cards?: CardsData;
+  /** Quitações, amortizações e cancelamentos (vazio sem a migration 20261222100000). */
+  debtEvents?: FinancialDebtEvent[];
+  /** Empresas que podem ser vinculadas a uma categoria (só no Pessoal). */
+  companies?: CompanyOption[];
   personalLinks?: FinancialPersonalLink[];
   reversals?: FinancialPaymentReversal[];
   initialTab?: Tab;
@@ -199,6 +207,8 @@ export function FinanceiroPageClient({
     origins,
     permissions,
     cards: cards.cards,
+    cardSource: cards,
+    debtEvents,
     onOpenCards: scope === "pessoal" ? () => setTab("cartoes") : undefined,
   };
 
@@ -281,7 +291,7 @@ export function FinanceiroPageClient({
             />
           </div>
 
-          <DebtsPanel scope={scope} charges={charges} payments={payments} accounts={accounts} permissions={permissions} />
+          <DebtsPanel scope={scope} charges={charges} payments={payments} accounts={accounts} origins={origins} events={debtEvents} cardSource={cards} permissions={permissions} />
 
           {scope === "visionario" && (
             <Card className="p-4 sm:p-5">
@@ -407,6 +417,7 @@ export function FinanceiroPageClient({
           categories={categories}
           referenceTypes={referenceTypes}
           accountBalances={accountBalances}
+          companies={companies}
           permissions={permissions}
         />
       )}

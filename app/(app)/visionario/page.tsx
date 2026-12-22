@@ -9,6 +9,7 @@ import { listDomains } from "@/lib/supabase/repositories/domains.repository";
 import {
   listFinancialCharges,
   listFinancialPayments,
+  listFinancialDebtEvents,
   listFinancialAccounts,
   listFinancialOrigins,
   listFinancialCategories,
@@ -150,7 +151,7 @@ export default async function VisionarioOverviewPage() {
     // Mesma regra do painel de Dívidas (lib/finance/debts.ts): total = valor original.
     const debt = charges.find((c) => c.kind === "saida" && c.description.trim() === FORMER_PARTNER_DEBT_DESCRIPTION && c.status !== "cancelado");
     if (debt) {
-      const summary = debtSummary(debt, payments);
+      const summary = debtSummary(debt, payments, Number(debt.discount_amount) > 0 ? await listFinancialDebtEvents(space.id) : []);
       formerPartnerDebt = { total: summary.total, paid: summary.paid, remaining: summary.remaining };
     }
     const partnerPaid = payments.filter((p) => p.payment_date.startsWith(monthKey) && charges.some((charge) => charge.id === p.charge_id && charge.kind === "saida"));

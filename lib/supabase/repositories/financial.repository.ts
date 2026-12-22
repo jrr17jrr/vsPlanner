@@ -3,6 +3,7 @@ import type {
   FinancialAccount,
   FinancialCategory,
   FinancialCharge,
+  FinancialDebtEvent,
   FinancialOrigin,
   FinancialPayment,
   FinancialPaymentReversal,
@@ -194,4 +195,30 @@ export async function listFinancialPaymentReversals(spaceId: string): Promise<Fi
     throw error;
   }
   return (data ?? []) as FinancialPaymentReversal[];
+}
+
+export const DEBT_MIGRATION_MESSAGE =
+  "Esta função ainda não está ativa no banco: aplique a migration 20261222100000_financial_debt_management.sql no Supabase (SQL Editor → Run). Nada foi alterado.";
+
+/** Tabela/função da migration 20261222100000 ainda não aplicada? */
+export function isMissingDebtSchema(error: { code?: string; message?: string } | null): boolean {
+  return !!error && ["42P01", "PGRST205", "PGRST202"].includes(String(error.code ?? ""));
+}
+
+/** Quitações, amortizações, pagamentos em lote e cancelamentos do space. Sem a migration, vazio. */
+export async function listFinancialDebtEvents(spaceId: string): Promise<FinancialDebtEvent[]> {
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await (supabase as unknown as import("@supabase/supabase-js").SupabaseClient)
+    .from("financial_debt_events")
+    .select(
+      "id, space_id, origin_id, event_type, mode, contract_total, balance_before, balance_after, paid_amount, discount_amount, addition_amount, cancelled_amount, affected_count, payment_date, payment_method, source_label, payment_id, payment_charge_id, card_purchase_id, notes, created_at, reversed_at, reversal_note"
+    )
+    .eq("space_id", spaceId)
+    .order("created_at", { ascending: false });
+  if (error) {
+    if (isMissingDebtSchema(error)) return [];
+    throw error;
+  }
+  const num = ["contract_total", "balance_before", "balance_after", "paid_amount", "discount_amount", "addition_amount", "cancelled_amount"] as const;
+  return ((data ?? []) as FinancialDebtEvent[]).map((e) => ({ ...e, ...Object.fromEntries(num.map((k) => [k, Number(e[k])])) }));
 }

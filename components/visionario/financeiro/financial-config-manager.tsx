@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Landmark, Pencil, Plus, Trash2 } from "lucide-react";
+import { Building2, Landmark, Pencil, Plus, Trash2 } from "lucide-react";
+import { CategoryLinkDialog, type CompanyOption } from "@/components/financeiro/category-link-dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,8 +38,11 @@ export function FinancialConfigManager({
   categories,
   referenceTypes,
   accountBalances,
+  companies = [],
   permissions,
 }: {
+  /** Empresas para "Vincular à empresa" (só no Pessoal). */
+  companies?: CompanyOption[];
   scope: FinancialScope;
   accounts: FinancialAccount[];
   categories: FinancialCategory[];
@@ -58,7 +63,7 @@ export function FinancialConfigManager({
       </Tabs>
 
       {tab === "contas" && <AccountsTab scope={scope} accounts={accounts} balances={accountBalances} permissions={permissions} />}
-      {tab === "categorias" && <CategoriesTab scope={scope} categories={categories} permissions={permissions} />}
+      {tab === "categorias" && <CategoriesTab scope={scope} categories={categories} companies={companies} permissions={permissions} />}
       {tab === "referente" && <ReferenceTypesTab scope={scope} referenceTypes={referenceTypes} permissions={permissions} />}
     </div>
   );
@@ -285,18 +290,26 @@ function CategoryName({ scope, category, canEdit }: { scope: FinancialScope; cat
   );
 }
 
+const NO_COMPANY = "__nenhuma__";
+
 function CategoriesTab({
   scope,
   categories,
+  companies,
   permissions,
 }: {
   scope: FinancialScope;
   categories: FinancialCategory[];
+  companies: CompanyOption[];
   permissions: ConfigPermissions;
 }) {
   const [kind, setKind] = useState<FinancialKind>("saida");
   const [name, setName] = useState("");
+  const [companyId, setCompanyId] = useState(NO_COMPANY);
+  const [linking, setLinking] = useState<{ category: Pick<FinancialCategory, "id" | "name" | "linked_space_id">; companyId?: string } | null>(null);
   const [pending, setPending] = useState(false);
+  const canLink = scope === "pessoal" && permissions.canEdit && companies.length > 0;
+  const companyName = (id: string | null | undefined) => companies.find((c) => c.id === id)?.name ?? "empresa";
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -306,6 +319,9 @@ function CategoriesTab({
     setPending(false);
     if (result.error) return toast.error(result.error);
     toast.success(result.success ?? "Criada.");
+    // Com empresa escolhida: abre a prévia da unificação antes de vincular.
+    if (canLink && kind === "saida" && companyId !== NO_COMPANY && result.id) setLinking({ category: { id: result.id, name: name.trim(), linked_space_id: null }, companyId });
+    setCompanyId(NO_COMPANY);
     setName("");
   }
 
@@ -325,6 +341,15 @@ function CategoriesTab({
             <div className="flex-1">
               <Input placeholder="Nome da categoria" aria-label="Nome da categoria" value={name} onChange={(e) => setName(e.target.value)} disabled={pending} />
             </div>
+            {canLink && kind === "saida" && (
+              <Select value={companyId} onValueChange={setCompanyId} disabled={pending}>
+                <SelectTrigger aria-label="Vincular à empresa" className="w-full sm:w-52"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_COMPANY}>Sem vínculo com empresa</SelectItem>
+                  {companies.map((c) => <SelectItem key={c.id} value={c.id}>Vincular à {c.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
             <Button type="submit" size="sm" disabled={pending}>
               <Plus className="h-4 w-4" /> Adicionar
             </Button>
@@ -342,9 +367,14 @@ function CategoriesTab({
               categories
                 .filter((c) => c.kind === k)
                 .map((c) => (
-                  <div key={c.id} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5">
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-2.5">
                     <CategoryName scope={scope} category={c} canEdit={permissions.canEdit} />
-                    <div className="flex items-center gap-2">
+                    <div className="ml-auto flex items-center gap-2">
+                      {canLink && k === "saida" && (
+                        <Button type="button" size="sm" variant={c.linked_space_id ? "secondary" : "ghost"} className="h-8 text-xs" onClick={() => setLinking({ category: c })}>
+                          <Building2 className="h-3.5 w-3.5" aria-hidden /> {c.linked_space_id ? `Vinculada: ${companyName(c.linked_space_id)}` : "Vincular à empresa"}
+                        </Button>
+                      )}
                       {permissions.canEdit && (
                         <Switch
                           checked={c.is_active}
@@ -371,6 +401,9 @@ function CategoriesTab({
           </div>
         </div>
       ))}
+      {linking && (
+        <CategoryLinkDialog category={linking.category} initialCompanyId={linking.companyId} companies={companies} categories={categories} onOpenChange={(o) => !o && setLinking(null)} />
+      )}
     </div>
   );
 }

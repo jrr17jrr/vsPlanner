@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { CalendarClock, CreditCard, ListOrdered, Pencil } from "lucide-react";
+import { Ban, CalendarClock, CheckCircle2, CreditCard, HandCoins, ListOrdered, Pencil, TrendingDown } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +23,12 @@ import {
 } from "@/lib/finance/installments";
 import { cardLabel, monthKeyOf, shiftMonth, type CreditCard as Card } from "@/lib/finance/credit-card";
 import { formatCurrency, formatDate, parseMoneyInput, todayKeySaoPaulo } from "@/lib/format";
-import type { FinancialCharge, FinancialPayment } from "@/types/database.types";
+import { DEBT_STATUS_LABEL, debtOverview } from "@/lib/finance/debt-management";
+import { formatPercent } from "@/lib/finance/debts";
+import { AmortizeDebtDialog, CancelSeriesDialog, PayInstallmentsDialog, SettleDebtDialog } from "@/components/financeiro/debts/debt-action-dialogs";
+import { DebtEventsList } from "@/components/financeiro/debts/debt-history";
+import { NO_CARDS, type CardSource } from "@/components/financeiro/debts/payment-source-fields";
+import type { FinancialAccount, FinancialCharge, FinancialDebtEvent, FinancialOrigin, FinancialPayment } from "@/types/database.types";
 import type { FinancialScope } from "@/lib/space-slugs";
 import { cn } from "@/lib/utils";
 
@@ -117,8 +122,8 @@ export function RescheduleInstallmentDialog({
 }
 
 /**
- * Painel do parcelamento: totais, parcelas, histórico de pagamentos e a
- * edição completa (quantidade, valor total/por parcela, vencimentos) com
+ * Painel da dívida/parcelamento: totais, ações (pagar, amortizar, quitar,
+ * cancelar), parcelas, históricos e a edição completa (quantidade, valor total/por parcela, vencimentos) com
  * prévia. Também converte as parcelas pendentes em compra no cartão.
  */
 export function InstallmentPlanDialog({
@@ -126,8 +131,13 @@ export function InstallmentPlanDialog({
   originId,
   charges,
   payments,
+  origin,
+  accounts = [],
+  events = [],
+  cardSource = NO_CARDS,
   cards = [],
   canEdit,
+  canDelete = false,
   onReschedule,
   onOpenChange,
 }: {
@@ -135,8 +145,15 @@ export function InstallmentPlanDialog({
   originId: string;
   charges: FinancialCharge[];
   payments: FinancialPayment[];
+  origin?: FinancialOrigin;
+  accounts?: FinancialAccount[];
+  events?: FinancialDebtEvent[];
+  /** Cartões deste financeiro, para pagar parcelas com eles. */
+  cardSource?: CardSource;
+  /** Cartões para converter o parcelamento inteiro. */
   cards?: Card[];
   canEdit: boolean;
+  canDelete?: boolean;
   onReschedule: (charge: FinancialCharge) => void;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -146,6 +163,11 @@ export function InstallmentPlanDialog({
   const items = useMemo(() => installmentsOf(originId, charges, payments), [originId, charges, payments]);
   const active = items.filter((i) => !i.cancelled);
   const summary = installmentSummary(items, today);
+  const overview = debtOverview(originId, charges, payments, events, today);
+  const ownEvents = events.filter((e) => e.origin_id === originId);
+  const [action, setAction] = useState<{ type: "settle" | "amortize" } | { type: "pay"; ids: string[] } | { type: "cancel"; chargeId: string | null; mode?: "esta" | "pendentes" | "tudo" } | null>(null);
+  const isExpense = (own[0]?.kind ?? "saida") === "saida";
+  const openCount = overview.open.length;
   const chargeById = new Map(own.map((c) => [c.id, c]));
   const title = (own[0]?.description ?? "Parcelamento").replace(/\s*\(\d+\/\d+\)\s*$/, "");
   const history = payments.filter((p) => chargeById.has(p.charge_id)).sort((a, b) => b.payment_date.localeCompare(a.payment_date));
@@ -190,39 +212,61 @@ export function InstallmentPlanDialog({
     router.refresh();
   }
 
+  /** Parcela encerrada por quitação, amortização ou cartão não é uma parcela "cancelada". */
+  const closedAs = (c: FinancialCharge) => {
+    const type = ownEvents.find((e) => e.id === c.closure_event_id && !e.reversed_at)?.event_type;
+    return type === "quitacao" ? "Quitada" : type === "amortizacao" ? "Amortizada" : type === "pagamento" ? "Paga no cartão" : "Cancelada";
+  };
   const isOrigin = own[0]?.installment_number != null;
   const pendingUnpaid = active.filter((i) => i.paid === 0);
+
+  const ctx = { scope, charges, payments, accounts, cards: cardSource, onOpenChange: (o: boolean) => !o && setAction(null) };
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><ListOrdered className="h-5 w-5" aria-hidden /> {title}</DialogTitle>
-          <DialogDescription>Painel do parcelamento — editar aqui nunca apaga parcelas pagas, não altera pagamentos e não mexe em saldos.</DialogDescription>
+          <DialogDescription><span className={cn("mr-2 rounded-full px-2 py-0.5 text-xs font-medium", overview.status === "quitada" ? "bg-success/15 text-success" : overview.status === "atrasada" ? "bg-destructive/10 text-destructive" : overview.status === "cancelada" ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary")}>{DEBT_STATUS_LABEL[overview.status]}</span>Parcelas pagas nunca são apagadas nem alteradas.</DialogDescription>
         </DialogHeader>
         <div className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
           <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {([
-              ["Valor contratado", formatCurrency(summary.total)],
-              ["Total pago", formatCurrency(summary.paid)],
-              ["Saldo restante", formatCurrency(summary.remaining)],
-              ["Parcelas pagas", `${summary.paidCount} de ${summary.count}`],
-              ["Pendentes", String(summary.pendingCount)],
-              ["Próximo vencimento", summary.nextDue ? formatDate(summary.nextDue) : "—"],
-              ["Último vencimento", summary.lastDue ? formatDate(summary.lastDue) : "—"],
-              ["Atrasadas", String(summary.overdueCount)],
-            ] as const).map(([label, value]) => (
+              ["Valor original", formatCurrency(overview.original)],
+              [isExpense ? "Total pago" : "Total recebido", formatCurrency(overview.paid)],
+              [isExpense ? "Saldo devedor" : "Saldo a receber", formatCurrency(overview.balance)],
+              ["Quitado", formatPercent(overview.percent)],
+              ["Total de parcelas", String(overview.count)],
+              ["Pagas", String(overview.paidCount)],
+              ["Pendentes", overview.overdueCount > 0 ? `${overview.pendingCount} (${overview.overdueCount} atrasada${overview.overdueCount > 1 ? "s" : ""})` : String(overview.pendingCount)],
+              ["Canceladas", String(overview.cancelledCount)],
+              ...(overview.settledCount > 0 ? ([["Encerradas na quitação/amortização", String(overview.settledCount)]] as [string, string][]) : []),
+              ["Próximo vencimento", overview.nextDue ? formatDate(overview.nextDue) : "—"],
+              ["Descontos recebidos", formatCurrency(overview.discounts)],
+              ...(overview.additions > 0 ? ([["Juros/acréscimos", formatCurrency(overview.additions)]] as [string, string][]) : []),
+              ...(overview.cancelledAmount > 0 ? ([["Valor cancelado", formatCurrency(overview.cancelledAmount)]] as [string, string][]) : []),
+            ] as [string, string][]).map(([label, value]) => (
               <div key={label} className="rounded-lg border border-border bg-card p-2">
                 <dt className="text-[11px] text-muted-foreground">{label}</dt>
                 <dd className="text-sm font-semibold tabular-nums text-foreground">{value}</dd>
               </div>
             ))}
           </dl>
-          <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden><div className="h-full bg-success" style={{ width: `${summary.total > 0 ? Math.min(100, (summary.paid / summary.total) * 100) : 0}%` }} /></div>
+          <div className="h-2 shrink-0 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={overview.percent} aria-label="Percentual quitado"><div className="h-full bg-success" style={{ width: `${overview.percent}%` }} /></div>
 
-          {canEdit && isOrigin && (
+          {origin && openCount > 0 && (canEdit || canDelete) && (
+            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap" role="group" aria-label="Ações da dívida">
+              {canEdit && <Button size="sm" onClick={() => setAction({ type: "pay", ids: [overview.open[0].id] })}><CheckCircle2 className="h-4 w-4" /> {isExpense ? "Pagar parcela" : "Receber parcela"}</Button>}
+              {canEdit && openCount > 1 && <Button size="sm" variant="outline" onClick={() => setAction({ type: "pay", ids: overview.open.map((i) => i.id) })}><CheckCircle2 className="h-4 w-4" /> {isExpense ? "Pagar todas as pendentes" : "Receber todas"}</Button>}
+              {canEdit && isExpense && <Button size="sm" variant="outline" onClick={() => setAction({ type: "amortize" })}><TrendingDown className="h-4 w-4" /> Amortizar dívida</Button>}
+              {canEdit && isExpense && <Button size="sm" variant="outline" onClick={() => setAction({ type: "settle" })}><HandCoins className="h-4 w-4" /> Quitar dívida</Button>}
+              {canDelete && <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => setAction({ type: "cancel", chargeId: overview.open[0].id, mode: "tudo" })}><Ban className="h-4 w-4" /> Cancelar parcelas</Button>}
+            </div>
+          )}
+
+          {canEdit && isOrigin && openCount > 0 && (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant={editing ? "default" : "outline"} onClick={() => setEditing((v) => !v)}><Pencil className="h-4 w-4" /> Editar parcelamento completo</Button>
+              <Button size="sm" variant={editing ? "default" : "outline"} onClick={() => setEditing((v) => !v)}><Pencil className="h-4 w-4" /> Editar parcelamento</Button>
               {activeCards.length > 0 && pendingUnpaid.length > 0 && (
                 <Button size="sm" variant={converting ? "default" : "outline"} onClick={() => setConverting((v) => !v)}><CreditCard className="h-4 w-4" /> Converter em compra no cartão</Button>
               )}
@@ -308,7 +352,17 @@ export function InstallmentPlanDialog({
                     <span className={cn("tabular-nums", state !== "paga" && !i.cancelled && i.dueDate < today && "text-destructive")}>{formatDate(i.dueDate)}</span>
                     <span className="tabular-nums">{formatCurrency(i.amount)}{state === "parcial" && <span className="text-xs text-warning"> · pago {formatCurrency(i.paid)}</span>}</span>
                     <span className="flex items-center gap-1">
-                      <StatusBadge status={STATE_BADGE[state]} label={STATE_LABEL[state]} />
+                      <StatusBadge status={i.cancelled && closedAs(charge) !== "Cancelada" ? "pago" : STATE_BADGE[state]} label={i.cancelled ? closedAs(charge) : STATE_LABEL[state]} />
+                      {origin && canEdit && !i.cancelled && state !== "paga" && (
+                        <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Pagar parcela ${i.number}`} onClick={() => setAction({ type: "pay", ids: [i.id] })}>
+                          <CheckCircle2 className="h-4 w-4 text-success" />
+                        </Button>
+                      )}
+                      {origin && canDelete && !i.cancelled && state !== "paga" && (
+                        <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Cancelar parcela ${i.number}`} onClick={() => setAction({ type: "cancel", chargeId: i.id, mode: "esta" })}>
+                          <Ban className="h-4 w-4 text-destructive" />
+                        </Button>
+                      )}
                       {canEdit && !i.cancelled && state !== "paga" && (
                         <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Alterar vencimento da parcela ${i.number}`} onClick={() => onReschedule(charge)}>
                           <CalendarClock className="h-4 w-4" />
@@ -320,6 +374,13 @@ export function InstallmentPlanDialog({
               })}
             </ul>
           </div>
+
+          {ownEvents.length > 0 && (
+            <div>
+              <p className="mb-2 text-sm font-medium text-foreground">Amortizações, quitações e cancelamentos</p>
+              <DebtEventsList scope={scope} events={ownEvents} canEdit={canEdit} />
+            </div>
+          )}
 
           <div>
             <p className="mb-2 text-sm font-medium text-foreground">Histórico de pagamentos</p>
@@ -335,6 +396,10 @@ export function InstallmentPlanDialog({
             )}
           </div>
         </div>
+        {origin && action?.type === "settle" && <SettleDebtDialog {...ctx} origin={origin} />}
+        {origin && action?.type === "amortize" && <AmortizeDebtDialog {...ctx} origin={origin} />}
+        {origin && action?.type === "pay" && <PayInstallmentsDialog {...ctx} origin={origin} chargeIds={action.ids} />}
+        {origin && action?.type === "cancel" && <CancelSeriesDialog {...ctx} origin={origin} chargeId={action.chargeId} initialMode={action.mode} />}
       </DialogContent>
     </Dialog>
   );

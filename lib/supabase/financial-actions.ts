@@ -166,13 +166,13 @@ export async function createFinancialCategoryAction(scope: FinancialScope, kind:
   const { profile, space } = await requireScopedModulePermission(scope, "financeiro", "create");
   if (!name.trim()) return { error: "Dê um nome para a categoria." };
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("financial_categories").insert({ space_id: space.id, kind, name: name.trim(), created_by: profile.id });
+  const { data, error } = await supabase.from("financial_categories").insert({ space_id: space.id, kind, name: name.trim(), created_by: profile.id }).select("id").single();
   if (error) {
     if (isUniqueViolation(error)) return { error: "Já existe uma categoria com esse nome." };
     return { error: error.message };
   }
   revalidateFinancialViews(scope);
-  return { success: "Categoria criada." };
+  return { success: "Categoria criada.", id: data.id };
 }
 
 export async function updateFinancialCategoryAction(scope: FinancialScope, id: string, name: string, isActive: boolean): Promise<ActionState> {
@@ -284,7 +284,7 @@ export type MovementFormInput = {
    * PESSOAL (migration 20261110100000) — a empresa não movimenta conta.
    */
   personalAccountId?: string;
-  /** Categoria da saída no Pessoal (vazio = "Pagamentos da Visionário Dev"). */
+  /** Categoria da saída no Pessoal (vazio = a vinculada à empresa ou a automática). */
   personalCategoryId?: string;
   /** Data real do pagamento quando `settled` (padrão: a própria data da movimentação). */
   paymentDate?: string;
@@ -354,7 +354,7 @@ export async function createMovementAction(scope: FinancialScope, input: Movemen
     if (err) return { error: err };
   }
 
-  if (input.payerLabel && (scope !== "visionario" || input.kind !== "saida" || input.tipo !== "unico")) return { error: "Gasto dos sócios permitido somente em saída única do Visionário Dev." };
+  if (input.payerLabel && (scope === "pessoal" || input.kind !== "saida" || input.tipo !== "unico")) return { error: "“Quem pagou” só existe em saída única do financeiro de uma empresa." };
   const personalPayment = settled && !input.recordOnly && input.payerLabel === "junior" && !!input.personalAccountId && input.kind === "saida" && scope !== "pessoal";
   if (settled && !input.recordOnly && input.payerLabel === "junior" && !personalPayment) {
     return { error: "Escolha a conta pessoal de onde saiu o dinheiro ou desligue \"Descontar de uma conta\"." };
@@ -443,7 +443,7 @@ export type RegisterPaymentInput = {
   recordOnly?: boolean;
   /** Pago pelo Ricardo Júnior descontando de uma conta do Financeiro Pessoal. */
   personalAccountId?: string;
-  /** Categoria da saída no Pessoal (vazio = "Pagamentos da Visionário Dev"). */
+  /** Categoria da saída no Pessoal (vazio = a vinculada à empresa ou a automática). */
   personalCategoryId?: string;
   notes?: string;
   /**
@@ -479,8 +479,8 @@ export async function registerPaymentAction(scope: FinancialScope, chargeId: str
 
   const externalPartner = scope === "visionario" && charge.kind === "saida" && input.payerLabel === "guilherme";
   const noAccountMovement = externalPartner || input.recordOnly === true;
-  if (input.payerLabel && scope !== "visionario") return { error: "Pagadores disponíveis apenas no Visionário Dev." };
-  const juniorPaying = scope === "visionario" && charge.kind === "saida" && input.payerLabel === "junior";
+  if (input.payerLabel && scope === "pessoal") return { error: "“Quem pagou” só existe no financeiro de uma empresa." };
+  const juniorPaying = scope !== "pessoal" && charge.kind === "saida" && input.payerLabel === "junior";
   if (juniorPaying && !input.recordOnly) {
     // Dinheiro do Júnior sai do Financeiro PESSOAL dele — nunca de uma conta
     // da empresa (senão o gasto contaria duas vezes). Atômico no banco.
@@ -516,7 +516,7 @@ export async function registerPaymentAction(scope: FinancialScope, chargeId: str
       p_account_id: noAccountMovement ? null : input.accountId,
       p_settle: input.settle,
       p_notes: input.notes?.trim() || null,
-      p_payer_label: scope === "visionario" && charge.kind === "saida" && input.payerLabel ? input.payerLabel : null,
+      p_payer_label: scope !== "pessoal" && charge.kind === "saida" && input.payerLabel ? input.payerLabel : null,
     });
     if (!rpcError) {
       revalidateFinancialViews(scope);
@@ -570,7 +570,7 @@ export async function registerPaymentAction(scope: FinancialScope, chargeId: str
     payment_date: input.paymentDate,
     payment_method: input.paymentMethod,
     account_id: noAccountMovement ? null : input.accountId,
-    ...(scope === "visionario" && charge.kind === "saida" && input.payerLabel ? { payer_label: input.payerLabel } : {}),
+    ...(scope !== "pessoal" && charge.kind === "saida" && input.payerLabel ? { payer_label: input.payerLabel } : {}),
     notes: input.notes?.trim() || null,
     created_by: profile.id,
   });

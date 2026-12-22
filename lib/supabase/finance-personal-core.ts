@@ -23,7 +23,7 @@ export type PersonalPaymentInput = {
   personalAccountId: string;
   settle: boolean;
   notes?: string;
-  /** Categoria da saída no Financeiro Pessoal (vazio = "Pagamentos da Visionário Dev"). */
+  /** Categoria da saída no Financeiro Pessoal (vazio = a vinculada à empresa ou a automática). */
   personalCategoryId?: string;
 };
 
@@ -109,7 +109,7 @@ export async function payChargeWithPersonalAccountCore(chargeId: string, input: 
     const cat = await applyCategoryToLinkedDebit(supabase as unknown as SupabaseClient, paymentId, input.personalCategoryId);
     if (cat.error) {
       return {
-        success: `Pagamento registrado e descontado da conta pessoal, na categoria "Pagamentos da Visionário Dev" (não foi possível aplicar a categoria escolhida: ${cat.error}). Você pode trocá-la pela movimentação no Financeiro Pessoal.`,
+        success: `Pagamento registrado e descontado da conta pessoal, na categoria padrão da empresa (não foi possível aplicar a categoria escolhida: ${cat.error}). Você pode trocá-la pela movimentação no Financeiro Pessoal.`,
         id: paymentId,
       };
     }

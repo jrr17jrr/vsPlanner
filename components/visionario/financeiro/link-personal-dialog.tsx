@@ -145,7 +145,7 @@ export function LinkPersonalDialog({
             )}
 
             {ready && choice === "novo" && (
-              <PersonalCategoryPicker categories={personal.categories} value={categoryId} onChange={setCategoryId} onCreated={personal.addCategory} disabled={pending} />
+              <PersonalCategoryPicker categories={personal.categories} value={categoryId} onChange={setCategoryId} onCreated={personal.addCategory} defaultName={personal.defaultCategory} disabled={pending} />
             )}
 
             {ready && checked.candidates.length === 0 && selected && (

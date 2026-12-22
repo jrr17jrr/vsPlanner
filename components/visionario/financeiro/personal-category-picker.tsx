@@ -15,8 +15,8 @@ const NEW = "__nova__";
 
 /**
  * Categoria da despesa no Financeiro PESSOAL: as já cadastradas + "Nova
- * categoria". `allowDefault` = opção "Padrão" (vazio → "Pagamentos da
- * Visionário Dev"), usada ao pagar/vincular pela Visionário Dev.
+ * categoria". `allowDefault` = opção "Padrão" (vazio → a categoria
+ * vinculada à empresa), usada ao pagar/vincular pelo financeiro da empresa.
  */
 export function PersonalCategoryPicker({
   categories,
@@ -26,7 +26,10 @@ export function PersonalCategoryPicker({
   disabled,
   allowDefault = true,
   label = "Categoria no Financeiro Pessoal",
+  defaultName = PERSONAL_DEFAULT_CATEGORY,
 }: {
+  /** Categoria usada sem escolha: a vinculada à empresa ou a automática. */
+  defaultName?: string;
   categories: PersonalCategoryOption[];
   value: string;
   onChange: (id: string) => void;
@@ -38,7 +41,7 @@ export function PersonalCategoryPicker({
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
-  const options = allowDefault ? categories.filter((c) => c.name !== PERSONAL_DEFAULT_CATEGORY) : categories;
+  const options = allowDefault ? categories.filter((c) => c.name !== defaultName) : categories;
 
   async function create() {
     if (!name.trim()) return toast.error("Dê um nome para a categoria.");
@@ -63,7 +66,7 @@ export function PersonalCategoryPicker({
       >
         <SelectTrigger aria-label={label}><SelectValue placeholder="Escolha a categoria" /></SelectTrigger>
         <SelectContent>
-          {allowDefault && <SelectItem value={DEFAULT}>{PERSONAL_DEFAULT_CATEGORY} (padrão)</SelectItem>}
+          {allowDefault && <SelectItem value={DEFAULT}>{defaultName} (padrão)</SelectItem>}
           {options.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
           <SelectItem value={NEW}>+ Nova categoria…</SelectItem>
         </SelectContent>

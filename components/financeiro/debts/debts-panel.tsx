@@ -14,12 +14,17 @@ import { AsyncConfirmDialog } from "@/components/shared/async-confirm-dialog";
 import { MarkPaymentDialog } from "@/components/visionario/financeiro/mark-payment-dialog";
 import { createDebtAction, deleteDebtPaymentAction, updateDebtAction, updateDebtPaymentAction } from "@/lib/supabase/debt-actions";
 import { initializeFormerPartnerDebtAction } from "@/lib/supabase/financial-actions";
+import { AmortizeDebtDialog, CancelSeriesDialog, SettleDebtDialog } from "@/components/financeiro/debts/debt-action-dialogs";
+import { DebtEventsList } from "@/components/financeiro/debts/debt-history";
+import { NO_CARDS, type CardSource } from "@/components/financeiro/debts/payment-source-fields";
+import { InstallmentPlanDialog, RescheduleInstallmentDialog, installmentsOf } from "@/components/financeiro/installments/installment-dialogs";
+import { DEBT_STATUS_LABEL, debtOverview } from "@/lib/finance/debt-management";
 import { debtName, debtSummary, formatPercent, isDebtCharge, validateDebtPayment, validateDebtTotal } from "@/lib/finance/debts";
 import { FORMER_PARTNER_DEBT_DESCRIPTION } from "@/lib/financial-calc";
 import { PAYMENT_METHOD_LABEL } from "@/lib/finance-labels";
 import { formatCurrency, formatDate, parseMoneyInput, todayKeySaoPaulo } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { FinancialAccount, FinancialCharge, FinancialPayment, FinancialPaymentMethod } from "@/types/database.types";
+import type { FinancialAccount, FinancialCharge, FinancialDebtEvent, FinancialOrigin, FinancialPayment, FinancialPaymentMethod } from "@/types/database.types";
 import type { FinancialScope } from "@/lib/space-slugs";
 
 type Filter = "pendentes" | "quitadas" | "todas";
@@ -28,6 +33,9 @@ type Dialogs =
   | { type: "edit"; charge: FinancialCharge }
   | { type: "restore"; charge: FinancialCharge }
   | { type: "pay"; charge: FinancialCharge; remaining: number }
+  | { type: "settle" | "amortize" | "cancel"; charge: FinancialCharge; origin: FinancialOrigin }
+  | { type: "plan"; originId: string }
+  | { type: "reschedule"; charge: FinancialCharge }
   | { type: "editPayment"; charge: FinancialCharge; payment: FinancialPayment; otherPaid: number }
   | { type: "deletePayment"; charge: FinancialCharge; payment: FinancialPayment }
   | null;
@@ -43,12 +51,18 @@ export function DebtsPanel({
   charges,
   payments,
   accounts,
+  origins = [],
+  events = [],
+  cardSource = NO_CARDS,
   permissions,
 }: {
   scope: FinancialScope;
   charges: FinancialCharge[];
   payments: FinancialPayment[];
   accounts: FinancialAccount[];
+  origins?: FinancialOrigin[];
+  events?: FinancialDebtEvent[];
+  cardSource?: CardSource;
   permissions: { canCreate: boolean; canEdit: boolean; canDelete: boolean };
 }) {
   const router = useRouter();
@@ -57,9 +71,19 @@ export function DebtsPanel({
   const [dialog, setDialog] = useState<Dialogs>(null);
   const [busy, startBusy] = useTransition();
 
+  // Dívida quitada no cartão: a cobrança foi encerrada, mas a dívida continua no histórico como quitada.
+  const closedByCard = new Set(events.filter((e) => e.card_purchase_id && !e.reversed_at).map((e) => e.id));
+  const originById = new Map(origins.map((o) => [o.id, o]));
+  const today = todayKeySaoPaulo();
+  const loans = origins
+    .filter((o) => o.kind === "saida" && o.origin_type === "parcelado")
+    .map((origin) => ({ origin, view: debtOverview(origin.id, charges, payments, events, today) }))
+    .filter(({ view }) => view.count > 0)
+    .sort((a, b) => Number(a.view.balance === 0) - Number(b.view.balance === 0) || (a.view.nextDue ?? "9999").localeCompare(b.view.nextDue ?? "9999"));
+  const visibleLoans = loans.filter(({ view }) => filter === "todas" || (filter === "pendentes" ? view.balance > 0 : view.status === "quitada"));
   const debts = charges
-    .filter((c) => isDebtCharge(c) && c.status !== "cancelado")
-    .map((charge) => ({ charge, summary: debtSummary(charge, payments) }))
+    .filter((c) => isDebtCharge(c) && (c.status !== "cancelado" || closedByCard.has(c.closure_event_id ?? "")))
+    .map((charge) => ({ charge, summary: debtSummary(charge, payments, events) }))
     .sort((a, b) => Number(a.summary.status === "quitada") - Number(b.summary.status === "quitada") || a.charge.due_date.localeCompare(b.charge.due_date));
   const counts = { pendentes: debts.filter((d) => d.summary.status === "pendente").length, quitadas: debts.filter((d) => d.summary.status === "quitada").length };
   const visible = debts.filter((d) => filter === "todas" || (filter === "pendentes" ? d.summary.status === "pendente" : d.summary.status === "quitada"));
@@ -98,12 +122,12 @@ export function DebtsPanel({
         </div>
       </div>
 
-      {debts.length > 0 && (
+      {(debts.length > 0 || loans.length > 0) && (
         <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar dívidas">
           {([
-            ["pendentes", `Pendentes (${counts.pendentes})`],
-            ["quitadas", `Quitadas (${counts.quitadas})`],
-            ["todas", `Todas (${debts.length})`],
+            ["pendentes", `Pendentes (${counts.pendentes + loans.filter((l) => l.view.balance > 0).length})`],
+            ["quitadas", `Quitadas (${counts.quitadas + loans.filter((l) => l.view.status === "quitada").length})`],
+            ["todas", `Todas (${debts.length + loans.length})`],
           ] as [Filter, string][]).map(([value, label]) => (
             <Button key={value} type="button" size="sm" variant={filter === value ? "default" : "outline"} aria-pressed={filter === value} onClick={() => setFilter(value)}>
               {label}
@@ -112,7 +136,33 @@ export function DebtsPanel({
         </div>
       )}
 
-      {debts.length === 0 ? (
+      {visibleLoans.length > 0 && (
+        <div className="mt-4">
+          <p className="mb-2 text-sm font-medium">Empréstimos e parcelamentos</p>
+          <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {visibleLoans.map(({ origin, view }) => (
+              <li key={origin.id} className="flex flex-col gap-2 rounded-lg border border-border p-3" data-testid="loan-card">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">{origin.description}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {view.paidCount} paga(s) · {view.pendingCount} pendente(s){view.nextDue ? ` · próxima ${formatDate(view.nextDue)}` : ""}
+                    </p>
+                  </div>
+                  <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-xs font-medium", view.status === "quitada" ? "bg-success/15 text-success" : view.status === "atrasada" ? "bg-destructive/10 text-destructive" : view.status === "cancelada" ? "bg-muted text-muted-foreground" : "bg-warning/15 text-warning")}>{DEBT_STATUS_LABEL[view.status]}</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={view.percent} aria-label={`Progresso de ${origin.description}`}><div className="h-full bg-emerald-500" style={{ width: `${view.percent}%` }} /></div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted-foreground">Saldo <span className="font-semibold tabular-nums text-foreground">{formatCurrency(view.balance)}</span> de {formatCurrency(view.original)}</p>
+                  <Button size="sm" variant="outline" onClick={() => setDialog({ type: "plan", originId: origin.id })}>Gerenciar</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {debts.length === 0 && loans.length > 0 ? null : debts.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">Nenhuma dívida cadastrada.</p>
       ) : visible.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">Nenhuma dívida {filter === "quitadas" ? "quitada" : "pendente"}.</p>
@@ -176,7 +226,16 @@ export function DebtsPanel({
                       Registrar pagamento
                     </Button>
                   )}
-                  {permissions.canEdit && (
+                  {!quitada && permissions.canEdit && summary.adjustment === 0 && originById.has(charge.origin_id) && (
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => setDialog({ type: "amortize", charge, origin: originById.get(charge.origin_id)! })}>Amortizar dívida</Button>
+                      <Button size="sm" variant="outline" onClick={() => setDialog({ type: "settle", charge, origin: originById.get(charge.origin_id)! })}>Quitar dívida</Button>
+                    </>
+                  )}
+                  {!quitada && permissions.canDelete && originById.has(charge.origin_id) && (
+                    <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setDialog({ type: "cancel", charge, origin: originById.get(charge.origin_id)! })}>Cancelar</Button>
+                  )}
+                  {permissions.canEdit && !quitada && (
                     <Button size="sm" variant="outline" onClick={() => setDialog({ type: "edit", charge })}>
                       <Pencil className="h-3.5 w-3.5" /> Editar dívida
                     </Button>
@@ -186,6 +245,9 @@ export function DebtsPanel({
                   </Button>
                 </div>
 
+                {expanded && events.some((e) => e.origin_id === charge.origin_id) && (
+                  <div className="mt-2"><DebtEventsList scope={scope} events={events.filter((e) => e.origin_id === charge.origin_id)} canEdit={permissions.canEdit} /></div>
+                )}
                 {expanded && (
                   summary.payments.length === 0 ? (
                     <p className="mt-2 text-xs text-muted-foreground">Nenhum pagamento registrado.</p>
@@ -236,6 +298,30 @@ export function DebtsPanel({
             return r;
           }}
         />
+      )}
+      {(dialog?.type === "settle" || dialog?.type === "amortize" || dialog?.type === "cancel") && (() => {
+        const ctx = { scope, origin: dialog.origin, charges, payments, accounts, cards: cardSource, onOpenChange: (o: boolean) => !o && setDialog(null) };
+        return dialog.type === "settle" ? <SettleDebtDialog {...ctx} /> : dialog.type === "amortize" ? <AmortizeDebtDialog {...ctx} /> : <CancelSeriesDialog {...ctx} chargeId={dialog.charge.id} />;
+      })()}
+      {dialog?.type === "plan" && (
+        <InstallmentPlanDialog
+          scope={scope}
+          originId={dialog.originId}
+          origin={originById.get(dialog.originId)}
+          charges={charges}
+          payments={payments}
+          accounts={accounts}
+          events={events}
+          cardSource={cardSource}
+          cards={scope === "pessoal" ? cardSource.cards : []}
+          canEdit={permissions.canEdit}
+          canDelete={permissions.canDelete}
+          onReschedule={(charge) => setDialog({ type: "reschedule", charge })}
+          onOpenChange={(o) => !o && setDialog(null)}
+        />
+      )}
+      {dialog?.type === "reschedule" && (
+        <RescheduleInstallmentDialog scope={scope} charge={dialog.charge} installments={installmentsOf(dialog.charge.origin_id, charges, payments)} onOpenChange={(o) => !o && setDialog({ type: "plan", originId: dialog.charge.origin_id })} />
       )}
       {dialog?.type === "pay" && (
         <MarkPaymentDialog scope={scope} charge={dialog.charge} remaining={dialog.remaining} accounts={accounts} onOpenChange={(o) => !o && setDialog(null)} onSaved={() => { setDialog(null); refresh(); }} />

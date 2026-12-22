@@ -29,7 +29,7 @@ import type {
 import type { FinancialScope } from "@/lib/space-slugs";
 import { usePersonalAccounts } from "@/components/visionario/financeiro/use-personal-accounts";
 import { PersonalCategoryPicker } from "@/components/visionario/financeiro/personal-category-picker";
-import { PERSONAL_PAYER_NAME } from "@/lib/finance/personal-link";
+import { COMPANY_NAME, PERSONAL_PAYER_NAME } from "@/lib/finance/personal-link";
 import { buildInstallmentPlan, type InstallmentValueMode } from "@/lib/finance/installments";
 import { FirstDueField, InstallmentPreview, ValueModeToggle } from "@/components/financeiro/installments/installment-fields";
 
@@ -144,7 +144,7 @@ function MovementForm({
   const [payerLabel, setPayerLabel] = useState<"junior" | "empresa">("empresa");
   const [personalAccountId, setPersonalAccountId] = useState("");
   const [personalCategoryId, setPersonalCategoryId] = useState("");
-  const juniorPays = scope === "visionario" && kind === "saida" && payerLabel === "junior";
+  const juniorPays = scope !== "pessoal" && kind === "saida" && payerLabel === "junior";
   const personal = usePersonalAccounts(scope, juniorPays && settled && !recordOnly);
   // Júnior sem acesso às contas pessoais (outro membro logado): só registra.
   const juniorRecordOnly = juniorPays && personal.loaded && !personal.allowed;
@@ -226,7 +226,7 @@ function MovementForm({
       recordOnly: isSettled && (recordOnly || juniorRecordOnly),
       personalAccountId: isSettled && !recordOnly && juniorPays && !juniorRecordOnly ? personalAccountId : undefined,
       personalCategoryId: isSettled && !recordOnly && juniorPays && !juniorRecordOnly && personalCategoryId ? personalCategoryId : undefined,
-      payerLabel: scope === "visionario" && kind === "saida" && payerLabel !== "empresa" ? payerLabel : undefined,
+      payerLabel: scope !== "pessoal" && kind === "saida" && payerLabel !== "empresa" ? payerLabel : undefined,
       paymentDate: isSettled ? paymentDate : undefined,
       notes: notes || undefined,
     };
@@ -472,7 +472,7 @@ function MovementForm({
             {settled && (
               <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
                 <label className="flex items-center justify-between gap-2 rounded-lg border p-3 text-sm sm:col-span-2"><span><strong>{isEntrada ? "Lançar em uma conta" : "Descontar de uma conta"}</strong><br/><span className="text-xs text-muted-foreground">{juniorPays ? "Ligado: o valor sai de uma conta do Financeiro Pessoal. Desligado: só registra quem pagou." : "Desative se o valor já foi descontado/recebido anteriormente."}</span></span><Switch checked={!recordOnly} onCheckedChange={(checked) => setRecordOnly(!checked)} disabled={pending} /></label>
-                {scope === "visionario" && kind === "saida" && <div className="flex flex-col gap-1.5 sm:col-span-2"><Label>Quem pagou?</Label><Select value={payerLabel} onValueChange={(v)=>setPayerLabel(v as typeof payerLabel)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="empresa">Visionário Dev</SelectItem><SelectItem value="junior">{PERSONAL_PAYER_NAME}</SelectItem></SelectContent></Select></div>}
+                {scope !== "pessoal" && kind === "saida" && <div className="flex flex-col gap-1.5 sm:col-span-2"><Label>Quem pagou?</Label><Select value={payerLabel} onValueChange={(v)=>setPayerLabel(v as typeof payerLabel)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="empresa">{COMPANY_NAME[scope]}</SelectItem><SelectItem value="junior">{PERSONAL_PAYER_NAME}</SelectItem></SelectContent></Select></div>}
                 <div className="flex flex-col gap-1.5">
                   <Label>Forma de pagamento</Label>
                   <Select value={paymentMethod} onValueChange={(v) => setPaymentMethod(v as FinancialPaymentMethod)} disabled={pending}>
@@ -497,7 +497,7 @@ function MovementForm({
                       </Select>}
                 </div>}
                 {!recordOnly && juniorPays && personal.allowed && personal.accounts.length > 0 && <div className="sm:col-span-2">
-                  <PersonalCategoryPicker categories={personal.categories} value={personalCategoryId} onChange={setPersonalCategoryId} onCreated={personal.addCategory} disabled={pending} />
+                  <PersonalCategoryPicker categories={personal.categories} value={personalCategoryId} onChange={setPersonalCategoryId} onCreated={personal.addCategory} defaultName={personal.defaultCategory} disabled={pending} />
                 </div>}
                 {!recordOnly && !juniorPays && <div className="flex flex-col gap-1.5">
                   <Label>Conta</Label>

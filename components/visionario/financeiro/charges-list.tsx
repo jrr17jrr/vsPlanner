@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/shared/empty-state";
 import { StatusBadge } from "@/components/shared/status-badge";
-import { AsyncConfirmDialog } from "@/components/shared/async-confirm-dialog";
 import { MarkPaymentDialog } from "@/components/visionario/financeiro/mark-payment-dialog";
 import { EditChargeDialog } from "@/components/visionario/financeiro/edit-charge-dialog";
 import { RecurrencesPanel } from "@/components/visionario/financeiro/recurrences-panel";
@@ -24,7 +23,10 @@ import { InstallmentPlanDialog, RescheduleInstallmentDialog, installmentsOf } fr
 import type { CreditCard as Card } from "@/lib/finance/credit-card";
 import { activeLinksIndex } from "@/lib/finance/personal-link";
 import { isDueUpToMonth, listChargesForKind, pendingUpToMonth, type ReceivablePayable } from "@/lib/financial-calc";
-import { cancelChargeAction, stopRecurrenceAction } from "@/lib/supabase/financial-actions";
+import { CancelSeriesDialog, PayInstallmentsDialog } from "@/components/financeiro/debts/debt-action-dialogs";
+import { NO_CARDS, type CardSource } from "@/components/financeiro/debts/payment-source-fields";
+import { isDebtCharge } from "@/lib/finance/debts";
+import type { CancelMode } from "@/lib/finance/debt-management";
 import { FREQUENCY_LABEL, chargeBadgeStatus } from "@/lib/finance-labels";
 import { formatCurrency, formatDate, todayKeySaoPaulo } from "@/lib/format";
 import type {
@@ -32,6 +34,7 @@ import type {
   FinancialAccount,
   FinancialCategory,
   FinancialCharge,
+  FinancialDebtEvent,
   FinancialKind,
   FinancialOrigin,
   FinancialPayment,
@@ -43,7 +46,7 @@ import type { FinancialScope } from "@/lib/space-slugs";
 
 type Bucket = "em_aberto" | "este_mes" | "atrasadas" | "vence_hoje" | "proximas" | "recebida_paga" | "todas";
 
-type PendingConfirm = { type: "cancel"; row: ReceivablePayable } | { type: "stop"; origin: FinancialOrigin };
+type Cancelling = { origin: FinancialOrigin; chargeId: string | null; mode?: CancelMode };
 
 /**
  * A receber (kind = entrada) e A pagar (kind = saida) — mesma lista,
@@ -66,8 +69,13 @@ export function ChargesList({
   personalLinks = [],
   reversals = [],
   cards = [],
+  cardSource = NO_CARDS,
+  debtEvents = [],
   onOpenCards,
 }: {
+  /** Cartões e faturas deste financeiro, para pagar cobranças no cartão. */
+  cardSource?: CardSource;
+  debtEvents?: FinancialDebtEvent[];
   /** Cartões do Pessoal (converter parcelamento em compra no cartão). */
   cards?: Card[];
   /** Abre a aba Cartões (cobranças que são faturas de cartão). */
@@ -90,7 +98,11 @@ export function ChargesList({
   const [bucket, setBucket] = useState<Bucket>("em_aberto");
   const [markingCharge, setMarkingCharge] = useState<ReceivablePayable | null>(null);
   const [editingCharge, setEditingCharge] = useState<ReceivablePayable | null>(null);
-  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  const [cancelling, setCancelling] = useState<Cancelling | null>(null);
+  const [payingCard, setPayingCard] = useState<FinancialCharge | null>(null);
+  /** Cobrança gerada por uma quitação/amortização → a dívida dela. */
+  const debtByPaymentCharge = useMemo(() => new Map(debtEvents.filter((e) => e.payment_charge_id && !e.reversed_at).map((e) => [e.payment_charge_id!, e.origin_id])), [debtEvents]);
+  const canPayByCard = kind === "saida" && permissions.canEdit && (scope !== "pessoal" || cards.some((c) => c.status === "ativo"));
   const [historyCharge, setHistoryCharge] = useState<FinancialCharge | null>(null);
   const [undoing, setUndoing] = useState<FinancialPayment | null>(null);
   const [planOrigin, setPlanOrigin] = useState<string | null>(null);
@@ -244,7 +256,10 @@ export function ChargesList({
             const isCardInvoice = !!charge.card_invoice_id;
             const isInstallment = !!charge.installment_number && origin?.origin_type === "parcelado";
             const canReschedule = permissions.canEdit && open && !isCardInvoice && !locked;
-            const hasMenu = permissions.canEdit || (permissions.canDelete && open && row.paid === 0) || canStop || hasHistory || isInstallment;
+            const debtOrigin = debtByPaymentCharge.get(charge.id);
+            const settledOrigin = debtOrigin && debtOrigin !== charge.origin_id ? debtOrigin : null;
+            const canCancel = open && !!origin && !isCardInvoice && !locked && (permissions.canDelete || canStop);
+            const hasMenu = permissions.canEdit || canCancel || canStop || hasHistory || isInstallment || !!settledOrigin;
             return (
               <li
                 key={charge.id}
@@ -317,7 +332,17 @@ export function ChargesList({
                         )}
                         {isInstallment && (
                           <DropdownMenuItem onClick={() => setPlanOrigin(charge.origin_id)}>
-                            <ListOrdered className="h-4 w-4" /> Ver parcelamento
+                            <ListOrdered className="h-4 w-4" /> {isEntrada ? "Ver parcelamento" : "Gerenciar dívida (quitar, amortizar…)"}
+                          </DropdownMenuItem>
+                        )}
+                        {settledOrigin && originById.has(settledOrigin) && (
+                          <DropdownMenuItem onClick={() => setPlanOrigin(settledOrigin)}>
+                            <ListOrdered className="h-4 w-4" /> Ver dívida quitada/amortizada
+                          </DropdownMenuItem>
+                        )}
+                        {canPayByCard && open && origin && !isCardInvoice && !locked && !isDebtCharge(charge) && (
+                          <DropdownMenuItem onClick={() => setPayingCard(charge)}>
+                            <CreditCard className="h-4 w-4" /> Pagar com cartão de crédito
                           </DropdownMenuItem>
                         )}
                         {canUndo && (
@@ -331,18 +356,18 @@ export function ChargesList({
                           </DropdownMenuItem>
                         )}
                         {canStop && origin && (
-                          <DropdownMenuItem onClick={() => setConfirm({ type: "stop", origin })}>
+                          <DropdownMenuItem onClick={() => setCancelling({ origin, chargeId: open ? charge.id : null, mode: open ? "proximas" : "tudo" })}>
                             <StopCircle className="h-4 w-4" /> Encerrar recorrência
                           </DropdownMenuItem>
                         )}
-                        {permissions.canDelete && open && row.paid === 0 && !isCardInvoice && (
+                        {canCancel && origin && (
                           <>
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
-                              onClick={() => setConfirm({ type: "cancel", row })}
+                              onClick={() => setCancelling({ origin, chargeId: charge.id, mode: "esta" })}
                               className="text-destructive focus:text-destructive"
                             >
-                              <Ban className="h-4 w-4" /> Cancelar cobrança
+                              <Ban className="h-4 w-4" /> Cancelar{origin.origin_type === "unico" ? " cobrança" : "…"}
                             </DropdownMenuItem>
                           </>
                         )}
@@ -373,8 +398,13 @@ export function ChargesList({
           originId={planOrigin}
           charges={charges}
           payments={payments}
+          origin={originById.get(planOrigin)}
+          accounts={accounts}
+          events={debtEvents}
+          cardSource={cardSource}
           cards={scope === "pessoal" ? cards : []}
           canEdit={permissions.canEdit}
+          canDelete={permissions.canDelete}
           onReschedule={(c) => setRescheduling(c)}
           onOpenChange={(o) => !o && setPlanOrigin(null)}
         />
@@ -430,22 +460,20 @@ export function ChargesList({
         />
       )}
 
-      {confirm && (
-        <AsyncConfirmDialog
-          open
-          onOpenChange={(open) => !open && setConfirm(null)}
-          title={confirm.type === "cancel" ? "Cancelar esta cobrança?" : "Encerrar esta recorrência?"}
-          description={
-            confirm.type === "cancel"
-              ? "Ela sai de A receber/A pagar e de todos os relatórios. As demais parcelas/competências não são afetadas."
-              : "Nenhuma nova competência será gerada e as futuras ainda não pagas são canceladas. Pagamentos e competências atrasadas continuam registrados."
-          }
-          confirmLabel={confirm.type === "cancel" ? "Cancelar cobrança" : "Encerrar recorrência"}
-          onConfirm={() =>
-            confirm.type === "cancel"
-              ? cancelChargeAction(scope, confirm.row.charge.id)
-              : stopRecurrenceAction(scope, confirm.origin.id)
-          }
+      {cancelling && (
+        <CancelSeriesDialog scope={scope} origin={cancelling.origin} charges={charges} payments={payments} chargeId={cancelling.chargeId} initialMode={cancelling.mode} onOpenChange={(o) => !o && setCancelling(null)} />
+      )}
+      {payingCard && originById.has(payingCard.origin_id) && (
+        <PayInstallmentsDialog
+          scope={scope}
+          origin={originById.get(payingCard.origin_id)!}
+          charges={charges}
+          payments={payments}
+          accounts={accounts}
+          cards={cardSource}
+          chargeIds={[payingCard.id]}
+          preferCard
+          onOpenChange={(o) => !o && setPayingCard(null)}
         />
       )}
     </div>

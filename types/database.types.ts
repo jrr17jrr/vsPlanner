@@ -275,6 +275,8 @@ export type FinancialCategory = {
   kind: FinancialKind;
   name: string;
   is_active: boolean;
+  /** Empresa (space) vinculada — só categorias de saída do Pessoal (migration 20261222100000). */
+  linked_space_id?: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -343,6 +345,8 @@ export type FinancialCharge = {
   status: FinancialChargeStatus;
   /** Cobrança que representa a fatura de um cartão (migration 20261113100000). */
   card_invoice_id?: string | null;
+  /** Operação que encerrou/ajustou esta parcela (migration 20261222100000). */
+  closure_event_id?: string | null;
   notes: string | null;
   created_by: string;
   updated_by: string | null;
@@ -416,6 +420,37 @@ export type FinancialPaymentReversal = {
   note: string | null;
   created_by: string | null;
   created_at: string;
+};
+
+/**
+ * Quitação, amortização, pagamento de parcela(s) ou cancelamento de uma
+ * dívida/série (migration 20261222100000). Escrito só pelas funções do banco.
+ */
+export type FinancialDebtEventType = "quitacao" | "amortizacao" | "pagamento" | "cancelamento";
+export type FinancialDebtEvent = {
+  id: string;
+  space_id: string;
+  origin_id: string;
+  event_type: FinancialDebtEventType;
+  mode: string | null;
+  contract_total: number;
+  balance_before: number;
+  balance_after: number;
+  paid_amount: number;
+  discount_amount: number;
+  addition_amount: number;
+  cancelled_amount: number;
+  affected_count: number;
+  payment_date: string | null;
+  payment_method: FinancialPaymentMethod | null;
+  source_label: string | null;
+  payment_id: string | null;
+  payment_charge_id: string | null;
+  card_purchase_id: string | null;
+  notes: string | null;
+  created_at: string;
+  reversed_at: string | null;
+  reversal_note: string | null;
 };
 
 /** Conta do Financeiro Pessoal oferecida no Financeiro da empresa (com saldo atual). */

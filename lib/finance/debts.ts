@@ -1,4 +1,4 @@
-import type { FinancialCharge, FinancialPayment } from "@/types/database.types";
+import type { FinancialCharge, FinancialDebtEvent, FinancialPayment } from "@/types/database.types";
 
 /**
  * Dívidas (controle separado das despesas mensais, com pagamentos parciais).
@@ -50,19 +50,31 @@ export type DebtSummary = {
    * corrigido para que novos pagamentos sejam aceitos pelo banco.
    */
   adjustment: number;
+  /** Desconto negociado em quitações confirmadas. */
+  discount: number;
 };
 
 export function debtSummary(
-  charge: Pick<FinancialCharge, "id" | "original_amount" | "discount_amount" | "addition_amount">,
-  allPayments: FinancialPayment[]
+  charge: Pick<FinancialCharge, "id" | "original_amount" | "discount_amount" | "addition_amount"> & Partial<Pick<FinancialCharge, "origin_id" | "status" | "closure_event_id">>,
+  allPayments: FinancialPayment[],
+  events: FinancialDebtEvent[] = []
 ): DebtSummary {
   const payments = allPayments
     .filter((p) => p.charge_id === charge.id)
     .sort((a, b) => b.payment_date.localeCompare(a.payment_date) || b.created_at.localeCompare(a.created_at));
-  const total = cents(Number(charge.original_amount));
-  const paid = cents(payments.reduce((s, p) => s + Number(p.amount), 0));
-  const remaining = Math.max(0, cents(total - paid));
-  const percent = total > 0 ? Math.min(100, Math.round((paid / total) * 1000) / 10) : 0;
+  // Quitação confirmada em "Quitar dívida": o desconto negociado é legítimo (≠ do "Quitar" antigo, que pede restauração).
+  const own = events.filter((e) => e.origin_id === charge.origin_id && !e.reversed_at);
+  const direct = own.filter((e) => e.event_type === "quitacao" && e.payment_charge_id === charge.id);
+  const byCard = own.filter((e) => e.card_purchase_id);
+  const settledDiscount = cents([...direct, ...byCard].reduce((s, e) => s + e.discount_amount, 0));
+  const settledAddition = cents([...direct, ...byCard].reduce((s, e) => s + e.addition_amount, 0));
+  const directAdjustment = direct.reduce((s, e) => s + e.discount_amount + e.addition_amount, 0);
+  // Quitada no cartão com pagamento parcial antes: a cobrança ficou só com o que já tinha sido pago.
+  const trimmed = charge.status !== "cancelado" ? byCard.find((e) => e.id === charge.closure_event_id)?.balance_before ?? 0 : 0;
+  const total = cents(Number(charge.original_amount) + trimmed);
+  const paid = cents(payments.reduce((s, p) => s + Number(p.amount), 0) + byCard.reduce((s, e) => s + e.paid_amount, 0));
+  const remaining = Math.max(0, cents(total - paid - settledDiscount + settledAddition));
+  const percent = total > 0 ? (remaining === 0 ? 100 : Math.min(100, Math.round((paid / total) * 1000) / 10)) : 0;
   return {
     total,
     paid,
@@ -70,7 +82,8 @@ export function debtSummary(
     percent,
     status: total > 0 && remaining === 0 ? "quitada" : "pendente",
     payments,
-    adjustment: cents(Number(charge.discount_amount ?? 0) + Number(charge.addition_amount ?? 0)),
+    adjustment: Math.max(0, cents(Number(charge.discount_amount ?? 0) + Number(charge.addition_amount ?? 0) - directAdjustment)),
+    discount: settledDiscount,
   };
 }
 

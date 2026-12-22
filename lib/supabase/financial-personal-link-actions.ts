@@ -5,12 +5,14 @@ import { requireScopedModulePermission, requirePersonalSpace } from "@/lib/supab
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { revalidateFinancialViews } from "@/lib/supabase/finance-core";
 import { isMissingPersonalLinkSchema } from "@/lib/supabase/repositories/financial.repository";
-import { PERSONAL_LINK_MIGRATION_MESSAGE, canPayWithPersonalAccounts, findPersonalDuplicateCandidates } from "@/lib/finance/personal-link";
+import { PERSONAL_DEFAULT_CATEGORY, PERSONAL_LINK_MIGRATION_MESSAGE, canPayWithPersonalAccounts, findPersonalDuplicateCandidates } from "@/lib/finance/personal-link";
 import { listFinancialAccounts, listFinancialCategories, listFinancialCharges, listFinancialPayments } from "@/lib/supabase/repositories/financial.repository";
 import { accountBalance } from "@/lib/financial-calc";
 import type { PersonalAccountOption } from "@/types/database.types";
 import { applyCategoryToLinkedDebit, payChargeWithPersonalAccountCore, setPersonalChargeCategory, type PersonalPaymentInput } from "@/lib/supabase/finance-personal-core";
-import type { FinancialScope } from "@/lib/space-slugs";
+import { VISIONARIO_DEV_SLUG, type FinancialScope } from "@/lib/space-slugs";
+import { listCardsData } from "@/lib/supabase/repositories/credit-cards.repository";
+import { EMPTY_CARDS_DATA, type CardInvoice, type CreditCard } from "@/lib/finance/credit-card";
 
 /**
  * Pagamentos da empresa feitos com dinheiro pessoal. TODA escrita passa
@@ -38,21 +40,26 @@ function revalidateBoth(scope: FinancialScope) {
  */
 export async function listMyPersonalAccountsAction(
   scope: FinancialScope
-): Promise<{ allowed: boolean; accounts: PersonalAccountOption[]; categories: PersonalCategoryOption[]; error?: string }> {
+): Promise<{ allowed: boolean; accounts: PersonalAccountOption[]; categories: PersonalCategoryOption[]; error?: string } & PersonalExtras> {
   if (scope === "pessoal") return { allowed: false, accounts: [], categories: [] };
   const { profile, space } = await requireScopedModulePermission(scope, "financeiro", "edit");
   if (!canPayWithPersonalAccounts(profile, space)) return { allowed: false, accounts: [], categories: [] };
   const { space: personal } = await requirePersonalSpace();
   try {
-    const [accounts, charges, payments, categories] = await Promise.all([
+    const [accounts, charges, payments, categories, cardsData] = await Promise.all([
       listFinancialAccounts(personal.id),
       listFinancialCharges(personal.id),
       listFinancialPayments(personal.id),
       listFinancialCategories(personal.id),
+      listCardsData(personal.id).catch(() => EMPTY_CARDS_DATA),
     ]);
     const kinds = new Map(charges.map((c) => [c.id, c.kind]));
     return {
       allowed: true,
+      companyName: space.name,
+      defaultCategory: categories.find((c) => c.kind === "saida" && c.linked_space_id === space.id)?.name ?? (space.slug === VISIONARIO_DEV_SLUG ? PERSONAL_DEFAULT_CATEGORY : `Pagamentos da ${space.name}`),
+      cards: cardsData.cards.filter((c) => c.status === "ativo"),
+      invoices: cardsData.invoices,
       categories: categories.filter((c) => c.kind === "saida" && c.is_active).map((c) => ({ id: c.id, name: c.name })),
       accounts: accounts
         .filter((a) => a.is_active)
@@ -64,6 +71,13 @@ export async function listMyPersonalAccountsAction(
 }
 
 export type PersonalCategoryOption = { id: string; name: string };
+type PersonalExtras = {
+  companyName?: string;
+  /** Categoria usada quando nenhuma é escolhida: a vinculada à empresa ou a automática. */
+  defaultCategory?: string;
+  cards?: CreditCard[];
+  invoices?: CardInvoice[];
+};
 
 /**
  * Cria (ou reaproveita, se já existir com o mesmo nome) uma categoria de
@@ -71,7 +85,7 @@ export type PersonalCategoryOption = { id: string; name: string };
  * financeiro da empresa quanto do Pessoal — sempre grava no Pessoal.
  */
 export async function createPersonalExpenseCategoryAction(name: string): Promise<{ category?: PersonalCategoryOption; error?: string }> {
-  const clean = typeof name === "string" ? name.trim().replace(/s+/g, " ") : "";
+  const clean = typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
   if (!clean) return { error: "Dê um nome para a categoria." };
   if (clean.length > 80) return { error: "Nome muito longo (até 80 caracteres)." };
   const { profile, space } = await requireScopedModulePermission("pessoal", "financeiro", "create");
@@ -216,7 +230,7 @@ export async function linkPaymentToPersonalAccountAction(
   let categoryWarning = "";
   if (!options.existingPersonalPaymentId && options.personalCategoryId) {
     const cat = await applyCategoryToLinkedDebit(supabase as unknown as SupabaseClient, businessPaymentId, options.personalCategoryId);
-    if (cat.error) categoryWarning = ` A categoria escolhida não foi aplicada (${cat.error}); ficou em "Pagamentos da Visionário Dev".`;
+    if (cat.error) categoryWarning = ` A categoria escolhida não foi aplicada (${cat.error}); ficou na categoria padrão da empresa.`;
   }
   revalidateBoth(scope);
   if (categoryWarning) return { success: "Pagamento vinculado e descontado da conta pessoal." + categoryWarning };

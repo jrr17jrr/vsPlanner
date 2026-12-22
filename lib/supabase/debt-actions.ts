@@ -4,6 +4,7 @@ import { requireScopedModulePermission } from "@/lib/supabase/dal";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { revalidateFinancialViews } from "@/lib/supabase/finance-core";
 import { createMovementAction, undoPaymentAction } from "@/lib/supabase/financial-actions";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { debtDescription, isDebtCharge, validateDebtPayment, validateDebtTotal } from "@/lib/finance/debts";
 import type { FinancialScope } from "@/lib/space-slugs";
 import type { FinancialPaymentMethod } from "@/types/database.types";
@@ -97,6 +98,11 @@ export async function updateDebtAction(
   const loaded = await loadDebt(scope, chargeId);
   if ("error" in loaded) return { error: loaded.error };
   const { supabase, space, profile, charge, payments } = loaded;
+
+  // Quitação confirmada: mexer no valor apagaria o desconto negociado e reabriria a dívida.
+  const { data: settled } = await (supabase as unknown as SupabaseClient)
+    .from("financial_debt_events").select("id").eq("origin_id", charge.origin_id).eq("event_type", "quitacao").is("reversed_at", null).limit(1);
+  if (settled?.length) return { error: "Esta dívida foi quitada. Estorne a quitação antes de editar os valores." };
 
   const name = input.name.trim();
   if (!name) return { error: "Informe o nome da dívida." };

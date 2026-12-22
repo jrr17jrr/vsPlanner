@@ -1,3 +1,4 @@
+import type { FinancialScope } from "@/lib/space-slugs";
 import type { FinancialPersonalLink, Profile, Space } from "@/types/database.types";
 
 /**
@@ -6,6 +7,9 @@ import type { FinancialPersonalLink, Profile, Space } from "@/types/database.typ
  */
 
 export const PERSONAL_PAYER_NAME = "Ricardo Júnior";
+
+/** Nome de cada financeiro nas telas de pagamento. */
+export const COMPANY_NAME: Record<FinancialScope, string> = { visionario: "Visionário Dev", tiktok: "TikTok", pessoal: "Pessoal" };
 
 export const PERSONAL_LINK_MIGRATION_MESSAGE =
   "A integração com o Financeiro Pessoal ainda não está ativa no banco. Execute a migração 20261110100000_financial_personal_link.sql no Supabase (SQL Editor) e tente de novo.";
