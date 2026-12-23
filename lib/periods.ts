@@ -43,3 +43,22 @@ export function monthKeyLabel(key: string): string {
   const d = new Date(y, m - 1, 1);
   return d.toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
 }
+
+/** Soma meses a uma chave `yyyy-MM` (vira o ano corretamente). */
+export function shiftMonthKey(monthKey: string, delta: number): string {
+  const [y, m] = monthKey.split("-").map(Number);
+  const total = y * 12 + (m - 1) + delta;
+  return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
+}
+
+/** "Janeiro de 2027" a partir de `2027-01`. */
+export function monthKeyName(monthKey: string): string {
+  const [y, m] = monthKey.split("-").map(Number);
+  const value = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+/** Mês vindo da URL (`?mes=yyyy-MM`) ou null se inválido. */
+export function parseMonthKey(value: string | undefined): string | null {
+  return value && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : null;
+}

@@ -16,6 +16,7 @@ import {
 } from "@/lib/supabase/repositories/financial.repository";
 import { financialMonthOverview, type FinancialMonthOverview } from "@/lib/financial-calc";
 import { prepareFinancialSpace } from "@/lib/supabase/financial-page-data";
+import { monthKeyName as monthLabel, parseMonthKey, shiftMonthKey } from "@/lib/periods";
 import { VISIONARIO_DEV_SLUG, TIKTOK_SLUG } from "@/lib/space-slugs";
 import { PageHeader } from "@/components/shared/page-header";
 import { Card } from "@/components/ui/card";
@@ -36,7 +37,7 @@ function greeting(): string {
  * materializar as recorrências do mesmo jeito que o Financeiro faz.
  * "Entrou/Saiu no mês" = caixa pela data real; nunca competência.
  */
-async function loadFinanceColumn(space: Space, profileId: string, referenceDate?: string): Promise<FinancialMonthOverview | null> {
+async function loadFinanceColumn(space: Space, profileId: string, monthKey: string): Promise<FinancialMonthOverview | null> {
   const allowed = await hasModulePermission(space.id, "financeiro", "view");
   if (!allowed) return null;
 
@@ -46,7 +47,7 @@ async function loadFinanceColumn(space: Space, profileId: string, referenceDate?
     listFinancialPayments(space.id),
     listFinancialAccounts(space.id),
   ]);
-  return financialMonthOverview(accounts, charges, payments, referenceDate);
+  return financialMonthOverview(accounts, charges, payments, todayKeySaoPaulo(), monthKey);
 }
 
 /** Trabalhos (Visionário Dev) atrasados — só se o usuário puder ver o módulo. */
@@ -72,34 +73,10 @@ async function loadOverdueWorkItems(visionarioSpace: Space | null | undefined): 
  * própria seção, e o resto do Dashboard continua funcionando. Falha de
  * sessão/space ainda vai pro `error.tsx`.
  */
-function validMonthKey(value?: string): string {
-  return value && /^\\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : currentMonthKeySaoPaulo();
-}
-
-function shiftMonthKey(monthKey: string, delta: number): string {
-  const [y, m] = monthKey.split("-").map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function monthLabel(monthKey: string): string {
-  const [y, m] = monthKey.split("-").map(Number);
-  const value = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-function referenceDateForMonth(monthKey: string): string {
-  const current = currentMonthKeySaoPaulo();
-  if (monthKey === current) return todayKeySaoPaulo();
-  const [y, m] = monthKey.split("-").map(Number);
-  return `${monthKey}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
-}
-
 export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ mes?: string }> }) {
   const { profile } = await requireActiveProfile();
   const { mes } = await searchParams;
-  const selectedMonth = validMonthKey(mes);
-  const financeReferenceDate = referenceDateForMonth(selectedMonth);
+  const selectedMonth = parseMonthKey(mes) ?? currentMonthKeySaoPaulo();
   const { space: personalSpace } = await requirePersonalSpace();
 
   const [visionarioSpace, tiktokSpace] = await Promise.all([
@@ -113,11 +90,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       loadSection("inicio:tarefas", () => loadMyDayTasks()),
       loadSection("inicio:reunioes", () => getTodayMeetingsForHoje()),
       loadSection("inicio:trabalhos", () => getTodayWorkItemsForHoje()),
-      loadSection("inicio:financeiro-pessoal", () => loadFinanceColumn(personalSpace, profile.id, financeReferenceDate)),
+      loadSection("inicio:financeiro-pessoal", () => loadFinanceColumn(personalSpace, profile.id, selectedMonth)),
       visionarioSpace
-        ? loadSection("inicio:financeiro-visionario", () => loadFinanceColumn(visionarioSpace, profile.id, financeReferenceDate))
+        ? loadSection("inicio:financeiro-visionario", () => loadFinanceColumn(visionarioSpace, profile.id, selectedMonth))
         : Promise.resolve(noFinance),
-      tiktokSpace ? loadSection("inicio:financeiro-tiktok", () => loadFinanceColumn(tiktokSpace, profile.id, financeReferenceDate)) : Promise.resolve(noFinance),
+      tiktokSpace ? loadSection("inicio:financeiro-tiktok", () => loadFinanceColumn(tiktokSpace, profile.id, selectedMonth)) : Promise.resolve(noFinance),
       loadSection("inicio:trabalhos-atrasados", () => loadOverdueWorkItems(visionarioSpace)),
     ]);
 
@@ -321,16 +298,18 @@ function FinanceColumn({
           <Row label="Saiu no mês" value={data.pago} tone="destructive" />
           <div className="my-1 border-t border-border/60" />
           <Row
-            label="A receber"
-            value={data.aReceber.total}
+            label="A receber no mês"
+            value={data.aReceber.thisMonth}
             tone={data.aReceber.overdue > 0 ? "destructive" : "warning"}
-            hint={data.aReceber.overdue > 0 ? `${formatCurrency(data.aReceber.overdue)} atrasado` : undefined}
+            note={data.aReceber.fromPreviousMonths > 0 ? `+ ${formatCurrency(data.aReceber.fromPreviousMonths)} de meses anteriores` : undefined}
+            hint={data.aReceber.overdue > 0 ? `${formatCurrency(data.aReceber.overdue)} atrasado hoje` : undefined}
           />
           <Row
-            label="A pagar"
-            value={data.aPagar.total}
+            label="A pagar no mês"
+            value={data.aPagar.thisMonth}
             tone={data.aPagar.overdue > 0 ? "destructive" : "warning"}
-            hint={data.aPagar.overdue > 0 ? `${formatCurrency(data.aPagar.overdue)} atrasado` : undefined}
+            note={data.aPagar.fromPreviousMonths > 0 ? `+ ${formatCurrency(data.aPagar.fromPreviousMonths)} de meses anteriores` : undefined}
+            hint={data.aPagar.overdue > 0 ? `${formatCurrency(data.aPagar.overdue)} atrasado hoje` : undefined}
           />
           <div className="my-1 border-t border-border/60" />
           <Row
@@ -355,12 +334,15 @@ function Row({
   value,
   tone,
   hint,
+  note,
   strong,
 }: {
   label: string;
   value: number;
   tone?: "success" | "destructive" | "warning";
   hint?: string;
+  /** Complemento neutro, fora do valor da linha. */
+  note?: string;
   strong?: boolean;
 }) {
   const toneClass =
@@ -369,6 +351,7 @@ function Row({
     <div className="flex items-baseline justify-between gap-2">
       <span className={`text-xs ${strong ? "font-medium text-foreground" : "text-muted-foreground"}`}>
         {label}
+        {note && <span className="block text-[11px]">{note}</span>}
         {hint && <span className="block text-[11px] text-destructive">{hint}</span>}
       </span>
       <span className={`text-sm font-semibold tabular-nums whitespace-nowrap ${toneClass}`}>{formatCurrency(value)}</span>

@@ -95,7 +95,8 @@ export type ReceivablePayable = {
   status: ChargePaymentStatus;
   paid: number;
   remaining: number;
-  bucket: "vence_hoje" | "proximas" | "atrasadas" | "recebida_paga";
+  /** "cancelada" só aparece quando `listChargesForKind` é chamada com `includeCancelled`. */
+  bucket: "vence_hoje" | "proximas" | "atrasadas" | "recebida_paga" | "cancelada";
 };
 
 /**
@@ -107,16 +108,25 @@ export function listChargesForKind(
   charges: FinancialCharge[],
   payments: FinancialPayment[],
   kind: "entrada" | "saida",
-  today: string = todayKeySaoPaulo()
+  today: string = todayKeySaoPaulo(),
+  { includeCancelled = false }: { includeCancelled?: boolean } = {}
 ): ReceivablePayable[] {
+  const paymentsByCharge = new Map<string, FinancialPayment[]>();
+  for (const p of payments) {
+    const list = paymentsByCharge.get(p.charge_id);
+    if (list) list.push(p);
+    else paymentsByCharge.set(p.charge_id, [p]);
+  }
   return charges
-    .filter((c) => c.kind === kind && c.status !== "cancelado" && countsAsBill(c))
+    .filter((c) => c.kind === kind && (includeCancelled || c.status !== "cancelado") && countsAsBill(c))
     .map((charge) => {
-      const status = chargeStatus(charge, payments);
-      const paid = paidAmountFor(charge.id, payments);
-      const remaining = remainingAmount(charge, payments);
+      const own = paymentsByCharge.get(charge.id) ?? [];
+      const status = chargeStatus(charge, own);
+      const paid = paidAmountFor(charge.id, own);
+      const remaining = status === "cancelado" ? 0 : remainingAmount(charge, own);
       let bucket: ReceivablePayable["bucket"];
-      if (status === "pago") bucket = "recebida_paga";
+      if (status === "cancelado") bucket = "cancelada";
+      else if (status === "pago") bucket = "recebida_paga";
       else if (charge.due_date < today) bucket = "atrasadas";
       else if (charge.due_date === today) bucket = "vence_hoje";
       else bucket = "proximas";
@@ -273,33 +283,33 @@ export function pendingTotal(charges: FinancialCharge[], payments: FinancialPaym
 }
 
 export type PendingSummary = {
-  /** Total em aberto: vencimentos do mês atual + atrasados de meses anteriores. Nunca inclui meses futuros. */
+  /** ACUMULADO em aberto até o fim do mês (mês + meses anteriores). Informação complementar, nunca o total do mês. */
   total: number;
-  /** Parte com vencimento no mês atual. */
+  /** "A pagar/A receber neste mês": em aberto com vencimento DENTRO do mês. */
   thisMonth: number;
-  /** Parte de meses anteriores (vencida e ainda em aberto). */
+  thisMonthCount: number;
+  /** Em aberto com vencimento em meses anteriores ao selecionado (vencido ou não). */
   fromPreviousMonths: number;
-  /** Tudo que já venceu (antes de hoje) e segue em aberto — base dos alertas. */
+  fromPreviousMonthsCount: number;
+  /** Parte das pendências anteriores que já venceu antes de hoje. */
+  fromPreviousMonthsOverdue: number;
+  /** Tudo que venceu antes de HOJE (data real) e segue em aberto — não depende do mês selecionado. */
   overdue: number;
   overdueCount: number;
 };
 
-/**
- * A cobrança pertence ao "A receber / A pagar" do mês `monthKey` (yyyy-MM)?
- * Só se já venceu ou vence até o fim desse mês. Uma recorrência que começa
- * no mês que vem tem a 1ª competência no mês que vem — ela é "próximo
- * pagamento", nunca dívida do mês atual (nem atrasada).
- */
+/** Vence até o fim do mês `monthKey` (yyyy-MM)? Só para valores ACUMULADOS. */
 export function isDueUpToMonth(charge: Pick<FinancialCharge, "due_date">, monthKey: string): boolean {
   return charge.due_date.slice(0, 7) <= monthKey;
 }
 
 /**
  * "A receber" / "A pagar" — REGRA ÚNICA do sistema:
- *   cobranças em aberto com vencimento no mês atual
- *   + vencidas de meses anteriores ainda não pagas.
- * Competências futuras (outubro, novembro... já geradas por recorrência)
- * nunca entram. Usa o RESTANTE (pagamento parcial reduz na hora).
+ *  - o total do mês (`thisMonth`) só tem vencimentos daquele mês;
+ *  - pendências anteriores e o acumulado vêm separados;
+ *  - atraso compara o vencimento com HOJE (São Paulo). Consultar um mês
+ *    futuro nunca transforma cobrança futura em atrasada.
+ * Usa o RESTANTE (pagamento parcial reduz na hora).
  */
 export function pendingUpToMonth(
   charges: FinancialCharge[],
@@ -308,22 +318,26 @@ export function pendingUpToMonth(
   monthKey: string,
   today: string = todayKeySaoPaulo()
 ): PendingSummary {
-  const open = charges
-    .filter((c) => c.kind === kind && c.status !== "cancelado" && countsAsBill(c) && isDueUpToMonth(c, monthKey))
-    .map((c) => ({ charge: c, remaining: remainingAmount(c, payments) }))
-    .filter((x) => x.remaining > 0);
+  const open = listChargesForKind(charges, payments, kind, today).filter((r) => r.remaining > 0);
   const sum = (xs: typeof open) => roundCents(xs.reduce((s, x) => s + x.remaining, 0));
-  // Em competências históricas/futuras, atraso é relativo ao fim/período selecionado,
-  // não ao dia de hoje; isso evita marcar como "atrasado" algo que ainda não tinha vencido naquele mês.
-  const overdueCutoff = today.slice(0, 7) === monthKey ? today : `${monthKey}-31`;
-  const overdue = open.filter((x) => x.charge.due_date < overdueCutoff);
+  const thisMonth = open.filter((x) => x.charge.due_date.startsWith(monthKey));
+  const previous = open.filter((x) => x.charge.due_date.slice(0, 7) < monthKey);
+  const overdue = open.filter((x) => x.charge.due_date < today);
   return {
-    total: sum(open),
-    thisMonth: sum(open.filter((x) => x.charge.due_date.startsWith(monthKey))),
-    fromPreviousMonths: sum(open.filter((x) => x.charge.due_date.slice(0, 7) < monthKey)),
+    total: roundCents(sum(thisMonth) + sum(previous)),
+    thisMonth: sum(thisMonth),
+    thisMonthCount: thisMonth.length,
+    fromPreviousMonths: sum(previous),
+    fromPreviousMonthsCount: previous.length,
+    fromPreviousMonthsOverdue: sum(previous.filter((x) => x.charge.due_date < today)),
     overdue: sum(overdue),
     overdueCount: overdue.length,
   };
+}
+
+/** Complemento padrão dos cards "A pagar/A receber": o que NÃO está no total do mês. */
+export function previousMonthsHint(p: PendingSummary, format: (value: number) => string): string {
+  return p.fromPreviousMonths > 0 ? `Fora do total: ${format(p.fromPreviousMonths)} de meses anteriores` : "Só vencimentos deste mês";
 }
 
 export type FinancialMonthOverview = {
@@ -350,9 +364,11 @@ export function financialMonthOverview(
   accounts: FinancialAccount[],
   charges: FinancialCharge[],
   payments: FinancialPayment[],
-  today: string = todayKeySaoPaulo()
+  /** Data REAL de hoje — só ela define atraso. */
+  today: string = todayKeySaoPaulo(),
+  /** Mês consultado (yyyy-MM); padrão: o mês atual. */
+  monthKey: string = today.slice(0, 7)
 ): FinancialMonthOverview {
-  const monthKey = today.slice(0, 7);
   const cash = monthCashSummary(charges, payments, monthKey);
   const recebido = roundCents(cash.recebido);
   const pago = roundCents(cash.pago);

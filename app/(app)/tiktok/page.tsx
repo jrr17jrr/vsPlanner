@@ -4,7 +4,7 @@ import { TrendingUp, TrendingDown, DollarSign, ArrowRight, HandCoins, Receipt } 
 import { requireScopedModulePermission } from "@/lib/supabase/dal";
 import { listFinancialAccounts, listFinancialCharges, listFinancialPayments } from "@/lib/supabase/repositories/financial.repository";
 import { prepareFinancialSpace } from "@/lib/supabase/financial-page-data";
-import { financialMonthOverview, historicalSeries } from "@/lib/financial-calc";
+import { financialMonthOverview, historicalSeries, previousMonthsHint } from "@/lib/financial-calc";
 import { PageHeader } from "@/components/shared/page-header";
 import { MoneyCard } from "@/components/shared/money-card";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -100,8 +100,8 @@ export default async function TiktokOverviewPage() {
             tone={overview.resultado > 0 ? "success" : overview.resultado < 0 ? "destructive" : "default"}
             hint="Entrou − saiu"
           />
-          <MoneyCard label="A receber" amount={overview.aReceber.total} icon={HandCoins} tone="warning" />
-          <MoneyCard label="A pagar" amount={overview.aPagar.total} icon={Receipt} tone="warning" />
+          <MoneyCard label="A receber no mês" amount={overview.aReceber.thisMonth} icon={HandCoins} tone="warning" hint={previousMonthsHint(overview.aReceber, formatCurrency)} />
+          <MoneyCard label="A pagar no mês" amount={overview.aPagar.thisMonth} icon={Receipt} tone="warning" hint={previousMonthsHint(overview.aPagar, formatCurrency)} />
         </div>
         <RevenueChart data={chartData} />
       </section>

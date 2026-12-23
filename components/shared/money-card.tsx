@@ -30,7 +30,7 @@ export function MoneyCard({
       <div className="flex items-start justify-between gap-2">
         <p className="text-xs font-medium text-muted-foreground">{label}</p>
         {Icon && (
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/10">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10">
             <Icon className="h-3.5 w-3.5 text-primary" />
           </div>
         )}

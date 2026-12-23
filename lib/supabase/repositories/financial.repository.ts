@@ -72,7 +72,10 @@ export async function listFinancialCharges(spaceId: string): Promise<FinancialCh
     .from("financial_charges")
     .select("*")
     .eq("space_id", spaceId)
-    .order("due_date", { ascending: true });
+    .order("due_date", { ascending: true })
+    // Sem isto o React reaproveita, no mesmo render, a resposta lida pelo menu (notificações) ANTES de
+    // as recorrências do mês serem geradas, e a página abre sem as cobranças recém-criadas.
+    .abortSignal(new AbortController().signal);
   if (error) throw error;
   return data ?? [];
 }

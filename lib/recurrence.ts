@@ -1,4 +1,4 @@
-import type { ClientServiceFrequency, FinancialRecurrenceFrequency } from "@/types/database.types";
+import type { ClientServiceFrequency, FinancialCharge, FinancialOrigin, FinancialRecurrenceFrequency } from "@/types/database.types";
 
 /**
  * Datas de recorrência — puro (sem I/O), usado pelo servidor (geração de
@@ -160,4 +160,33 @@ export function splitInstallments(total: number, count: number): number[] {
     parts.push(amount);
   }
   return parts;
+}
+
+/**
+ * Competência de uma ocorrência: o mês do vencimento (uma por mês), exceto
+ * recorrência semanal, em que a própria data é a competência.
+ */
+export function occurrenceCompetency(frequency: FinancialRecurrenceFrequency | null | undefined, dueDate: string): string {
+  return frequency === "semanal" ? dueDate : competencyOf(dueDate);
+}
+
+/**
+ * Início da recorrência (1º vencimento válido) — a barreira mínima de
+ * qualquer ocorrência. Salvo em `recurrence_start_date` (migration 012);
+ * sem a coluna, vale o vencimento da 1ª cobrança CRIADA da série (a da
+ * criação), nunca a de menor data — uma ocorrência gerada por engano antes
+ * do início não pode virar o novo início.
+ */
+export function recurrenceStartDate(
+  origin: Pick<FinancialOrigin, "recurrence_start_date">,
+  charges: Pick<FinancialCharge, "due_date" | "created_at">[]
+): string | null {
+  if (origin.recurrence_start_date) return origin.recurrence_start_date;
+  if (charges.length === 0) return null;
+  return [...charges].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.due_date.localeCompare(b.due_date))[0].due_date;
+}
+
+/** Dia-âncora da série: o dia fixo salvo; em dados antigos, o dia da 1ª ocorrência. */
+export function recurrenceAnchorDay(origin: Pick<FinancialOrigin, "recurrence_day">, firstDueDate: string | undefined): number | undefined {
+  return origin.recurrence_day ?? (firstDueDate ? parseDateKey(firstDueDate).d : undefined);
 }

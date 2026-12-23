@@ -31,7 +31,7 @@ import { NovaMovimentacaoDialog } from "@/components/visionario/financeiro/nova-
 import { MarkPaymentDialog } from "@/components/visionario/financeiro/mark-payment-dialog";
 import { formatCurrency, formatDate, formatDateShort } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { ClientBillingStatus, PendingSummary } from "@/lib/financial-calc";
+import { previousMonthsHint, type ClientBillingStatus, type PendingSummary } from "@/lib/financial-calc";
 import type {
   Client,
   ClientService,
@@ -227,14 +227,14 @@ export function VisionarioDashboard({
               <>
                 <MoneyCard label="Receita recorrente mensal" amount={finance.mrr} icon={Repeat} hint="Serviços recorrentes ativos" />
                 <MoneyCard
-                  label="A receber"
-                  amount={finance.aReceber.total}
+                  label="A receber no mês"
+                  amount={finance.aReceber.thisMonth}
                   icon={HandCoins}
                   tone="warning"
                   hint={pendingHint(finance.aReceber)}
                 />
                 <MoneyCard label="Recebido no mês" amount={finance.recebido} icon={TrendingUp} tone="success" hint="Pela data real do recebimento" />
-                <MoneyCard label="A pagar" amount={finance.aPagar.total} icon={Receipt} tone="warning" hint={pendingHint(finance.aPagar)} />
+                <MoneyCard label="A pagar no mês" amount={finance.aPagar.thisMonth} icon={Receipt} tone="warning" hint={pendingHint(finance.aPagar)} />
                 <MoneyCard label="Pago no mês" amount={finance.pago} icon={TrendingDown} tone="destructive" hint="Pela data real do pagamento" />
                 <MoneyCard
                   label="Resultado do mês"
@@ -445,8 +445,7 @@ function AttentionSection({ items }: { items: AttentionItem[] }) {
 }
 
 function pendingHint(p: PendingSummary): string {
-  if (p.overdue > 0) return `Inclui ${formatCurrency(p.overdue)} atrasado`;
-  return "Vencimentos até o fim do mês";
+  return p.overdue > 0 ? `${previousMonthsHint(p, formatCurrency)} · ${formatCurrency(p.overdue)} atrasado hoje` : previousMonthsHint(p, formatCurrency);
 }
 
 /** Cobranças (entrada) ou Pagamentos (saída): atrasados x próximos vencimentos, nunca misturados. */

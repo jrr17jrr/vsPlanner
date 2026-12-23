@@ -9,9 +9,13 @@ import {
   isOnOrAfterRecurrenceStart,
   nextOccurrence,
   normalizedInterval,
+  occurrenceCompetency,
   parseDateKey,
+  recurrenceAnchorDay,
+  recurrenceStartDate,
   splitInstallments,
 } from "@/lib/recurrence";
+import { projectedDuesInMonth } from "@/lib/finance/recurrence-month";
 import type { FinancialScope } from "@/lib/space-slugs";
 import type {
   FinancialCharge,
@@ -88,35 +92,6 @@ export type OriginSpec = {
 /** Colunas da migration 011/012 ausentes (migration ainda não aplicada)? */
 function isMissingColumnError(error: { code?: string; message?: string } | null, pattern = /recurrence_day|recurrence_amount|notes|recurrence_start_date/): boolean {
   return !!error && (error.code === "PGRST204" || error.code === "42703") && pattern.test(error.message ?? "");
-}
-
-/**
- * Competência de uma ocorrência: o mês do vencimento (uma por mês), exceto
- * recorrência semanal, em que a própria data é a competência.
- */
-export function occurrenceCompetency(frequency: FinancialRecurrenceFrequency | null | undefined, dueDate: string): string {
-  return frequency === "semanal" ? dueDate : competencyOf(dueDate);
-}
-
-/**
- * Início da recorrência (1º vencimento válido) — a barreira mínima de
- * qualquer ocorrência. Salvo em `recurrence_start_date` (migration 012);
- * sem a coluna, vale o vencimento da 1ª cobrança CRIADA da série (a da
- * criação), nunca a de menor data — uma ocorrência gerada por engano antes
- * do início não pode virar o novo início.
- */
-export function recurrenceStartDate(
-  origin: Pick<FinancialOrigin, "recurrence_start_date">,
-  charges: Pick<FinancialCharge, "due_date" | "created_at">[]
-): string | null {
-  if (origin.recurrence_start_date) return origin.recurrence_start_date;
-  if (charges.length === 0) return null;
-  return [...charges].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.due_date.localeCompare(b.due_date))[0].due_date;
-}
-
-/** Dia-âncora da série: o dia fixo salvo; em dados antigos, o dia da 1ª ocorrência. */
-export function recurrenceAnchorDay(origin: Pick<FinancialOrigin, "recurrence_day">, firstDueDate: string | undefined): number | undefined {
-  return origin.recurrence_day ?? (firstDueDate ? parseDateKey(firstDueDate).d : undefined);
 }
 
 type ChargeInsert = {
@@ -378,6 +353,55 @@ export async function resumeRecurringOrigin(supabase: Supa, spaceId: string, pro
   }
   await insertOccurrences(supabase, [recurringChargeRow(origin, all[all.length - 1], spaceId, profileId, next, amount)]);
   return null;
+}
+
+/**
+ * Pagamento antecipado de uma competência que ainda não entrou no horizonte
+ * de geração: cria SÓ a ocorrência pedida (a mesma que a geração criaria
+ * depois) e devolve o id. Idempotente: se ela já existir, devolve a que
+ * existe; os índices únicos por vencimento/competência barram duplicidade.
+ */
+export async function materializeOccurrence(
+  supabase: Supa,
+  spaceId: string,
+  profileId: string,
+  originId: string,
+  dueDate: string
+): Promise<{ id?: string; error?: string }> {
+  const { data: origin, error } = await supabase.from("financial_origins").select("*").eq("id", originId).eq("space_id", spaceId).maybeSingle();
+  if (error) return { error: error.message };
+  if (!origin || origin.origin_type !== "recorrente") return { error: "Recorrência não encontrada." };
+
+  const load = () =>
+    supabase.from("financial_charges").select("*").eq("origin_id", originId).eq("space_id", spaceId).order("due_date", { ascending: true });
+  const competency = occurrenceCompetency(origin.recurrence_frequency, dueDate);
+  const sameCompetency = (list: FinancialCharge[]) =>
+    list.filter((c) => (c.competency_date ?? occurrenceCompetency(origin.recurrence_frequency, c.due_date)) === competency);
+
+  const { data: charges, error: chargesError } = await load();
+  if (chargesError) return { error: chargesError.message };
+  const all = charges ?? [];
+  const existing = sameCompetency(all);
+  const active = existing.find((c) => c.status === "ativo");
+  if (active) return { id: active.id };
+  if (existing.length > 0) return { error: "Esta competência foi cancelada. Nada foi registrado." };
+  if (!projectedDuesInMonth(origin, all, dueDate.slice(0, 7), todayKeySaoPaulo()).includes(dueDate)) {
+    return { error: "A recorrência não tem vencimento nesta data. Atualize a página e tente de novo." };
+  }
+
+  const template = all[all.length - 1];
+  const amount = Number(origin.recurrence_amount ?? template.original_amount);
+  const { data: created, error: insertError } = await supabase
+    .from("financial_charges")
+    .insert(recurringChargeRow(origin, template, spaceId, profileId, dueDate, amount))
+    .select("id")
+    .single();
+  if (created) return { id: created.id };
+  if (insertError?.code !== "23505") return { error: insertError?.message ?? "Falha ao preparar a cobrança." };
+  // Outra aba criou no mesmo instante: usa a dela.
+  const { data: again } = await load();
+  const other = sameCompetency(again ?? []).find((c) => c.status === "ativo");
+  return other ? { id: other.id } : { error: "Falha ao preparar a cobrança." };
 }
 
 /**

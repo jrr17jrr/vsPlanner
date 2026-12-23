@@ -43,13 +43,14 @@ import {
   historicalSeries,
   financialMonthOverview,
   upcomingOpenCharges,
+  previousMonthsHint,
   remainingAmount,
   isOpenEndedDebt,
   type ReceivablePayable,
 } from "@/lib/financial-calc";
 import { chargeBadgeStatus } from "@/lib/finance-labels";
 import { formatCurrency, formatDate, currentMonthKeySaoPaulo, todayKeySaoPaulo } from "@/lib/format";
-import { monthKeysForPeriod, monthKeyLabel, PERIOD_LABELS, type PeriodPreset } from "@/lib/periods";
+import { monthKeysForPeriod, monthKeyLabel, monthKeyName as monthLabel, PERIOD_LABELS, shiftMonthKey, type PeriodPreset } from "@/lib/periods";
 import { CHART_COLORS } from "@/lib/chart-colors";
 import type {
   Client,
@@ -71,27 +72,6 @@ import type { FinanceTab } from "@/lib/finance-tabs";
 import { QuickCreateListener } from "@/components/shared/quick-create-listener";
 
 type Tab = FinanceTab;
-
-function shiftMonthKey(monthKey: string, delta: number): string {
-  const [y, m] = monthKey.split("-").map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function previousMonthKey(monthKey: string): string { return shiftMonthKey(monthKey, -1); }
-
-function monthLabel(monthKey: string): string {
-  const [y, m] = monthKey.split("-").map(Number);
-  const value = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-function referenceDateForMonth(monthKey: string, currentMonth: string, today: string): string {
-  if (monthKey === currentMonth) return today;
-  const [y, m] = monthKey.split("-").map(Number);
-  const last = new Date(y, m, 0).getDate();
-  return `${monthKey}-${String(last).padStart(2, "0")}`;
-}
 
 const SCOPE_TITLE: Record<FinancialScope, string> = {
   visionario: "Visionário Dev",
@@ -169,11 +149,10 @@ export function FinanceiroPageClient({
   }, [accounts, payments, chargeKindById]);
 
   // Mesmo cálculo da Home geral e do dashboard (lib/financial-calc.ts).
-  const referenceDate = referenceDateForMonth(selectedMonth, curMonth, today);
-  const overview = useMemo(() => financialMonthOverview(accounts, charges, payments, referenceDate), [accounts, charges, payments, referenceDate]);
+  const overview = useMemo(() => financialMonthOverview(accounts, charges, payments, today, selectedMonth), [accounts, charges, payments, today, selectedMonth]);
   const { mrr, recurringCount } = useMemo(() => calculateMRR(origins, charges, clientServices), [origins, charges, clientServices]);
 
-  const prevMonth = previousMonthKey(selectedMonth);
+  const prevMonth = shiftMonthKey(selectedMonth, -1);
   const comparison = useMemo(() => monthlyComparison(charges, selectedMonth, prevMonth), [charges, selectedMonth, prevMonth]);
 
   const monthKeys = useMemo(() => monthKeysForPeriod(period), [period]);
@@ -268,28 +247,34 @@ export function FinanceiroPageClient({
               hint="Recebido − pago"
             />
             <MoneyCard
-              label="A receber"
-              amount={aReceber.total}
+              label={`A receber em ${monthLabel(selectedMonth)}`}
+              amount={aReceber.thisMonth}
               icon={HandCoins}
               tone="warning"
-              hint={aReceber.fromPreviousMonths > 0 ? `Mês + ${formatCurrency(aReceber.fromPreviousMonths)} de meses anteriores` : "Vencimentos até o fim do mês"}
+              hint={previousMonthsHint(aReceber, formatCurrency)}
             />
             <MoneyCard
-              label="A pagar"
-              amount={aPagar.total}
+              label={`A pagar em ${monthLabel(selectedMonth)}`}
+              amount={aPagar.thisMonth}
               icon={Receipt}
               tone="warning"
-              hint={aPagar.fromPreviousMonths > 0 ? `Mês + ${formatCurrency(aPagar.fromPreviousMonths)} de meses anteriores` : "Vencimentos até o fim do mês"}
+              hint={previousMonthsHint(aPagar, formatCurrency)}
             />
             <MoneyCard label="Receita recorrente mensal" amount={mrr} icon={Repeat} hint={`${recurringCount} recorrência(s) ativa(s)`} />
             <MoneyCard
-              label="Atrasado"
+              label="Atrasado hoje"
               amount={aReceber.overdue + aPagar.overdue}
               icon={AlertTriangle}
               tone={aReceber.overdue + aPagar.overdue > 0 ? "destructive" : "default"}
               hint={`A receber ${formatCurrency(aReceber.overdue)} · a pagar ${formatCurrency(aPagar.overdue)}`}
             />
           </div>
+
+          {aReceber.total + aPagar.total > 0 && (
+            <p className="text-xs text-muted-foreground" data-testid="accumulated-note">
+              Acumulado em aberto até {monthLabel(selectedMonth)} (mês + meses anteriores): a receber {formatCurrency(aReceber.total)} · a pagar {formatCurrency(aPagar.total)}{selectedMonth >= curMonth && ` · saldo previsto ${formatCurrency(overview.saldo + aReceber.total - aPagar.total)}`}.
+            </p>
+          )}
 
           <DebtsPanel scope={scope} charges={charges} payments={payments} accounts={accounts} origins={origins} events={debtEvents} cardSource={cards} permissions={permissions} />
 

@@ -7,9 +7,7 @@ import { listFinancialChargesByOrigin } from "@/lib/supabase/repositories/financ
 import {
   assertUsableAccount,
   createOriginWithCharges,
-  occurrenceCompetency,
-  recurrenceAnchorDay,
-  recurrenceStartDate,
+  materializeOccurrence,
   resumeRecurringOrigin,
   revalidateFinancialViews,
   type Supa,
@@ -26,7 +24,10 @@ import {
   makeDateKey,
   nextOccurrence,
   normalizedInterval,
+  occurrenceCompetency,
   parseDateKey,
+  recurrenceAnchorDay,
+  recurrenceStartDate,
 } from "@/lib/recurrence";
 import type {
   FinancialChargeStatus,
@@ -769,6 +770,17 @@ export async function resumeRecurrenceAction(scope: FinancialScope, originId: st
 
   revalidateFinancialViews(scope);
   return { success: "Recorrência reativada a partir do próximo vencimento." };
+}
+
+/**
+ * Só ao CONFIRMAR o pagamento antecipado de um mês ainda sem cobrança
+ * gerada (navegar entre os meses nunca grava nada). Devolve a cobrança
+ * daquela competência — a existente ou a recém-criada, nunca duas.
+ */
+export async function prepareRecurrencePaymentAction(scope: FinancialScope, originId: string, dueDate: string): Promise<ActionState> {
+  if (!DATE_RE.test(dueDate)) return { error: "Vencimento inválido." };
+  const { profile, space } = await requireScopedModulePermission(scope, "financeiro", "create");
+  return materializeOccurrence(await createSupabaseServerClient(), space.id, profile.id, originId, dueDate);
 }
 
 export type RecurrenceUpdateInput = {

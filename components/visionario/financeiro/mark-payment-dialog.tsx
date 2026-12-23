@@ -34,9 +34,12 @@ export function MarkPaymentDialog({
   charge,
   remaining,
   accounts,
+  prepareCharge,
   onOpenChange,
   onSaved,
 }: {
+  /** Competência prevista, ainda sem cobrança: cria (ou acha) a cobrança só ao confirmar o pagamento. */
+  prepareCharge?: () => Promise<{ id?: string; error?: string }>;
   scope: FinancialScope;
   charge: FinancialCharge;
   remaining: number;
@@ -85,7 +88,13 @@ export function MarkPaymentDialog({
     if (moveAccount && !juniorPays && !accountId) return toast.error("Escolha a conta financeira.");
 
     setPending(true);
-    const result = await registerPaymentAction(scope, charge.id, {
+    const prepared = prepareCharge ? await prepareCharge() : { id: charge.id };
+    if (prepared.error || !prepared.id) {
+      setPending(false);
+      toast.error(prepared.error ?? "Não foi possível preparar a cobrança.");
+      return;
+    }
+    const result = await registerPaymentAction(scope, prepared.id, {
       amount: value,
       paymentDate,
       paymentMethod,
